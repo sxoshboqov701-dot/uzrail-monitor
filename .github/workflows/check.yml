@@ -8,74 +8,81 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install chromium
+
       - name: Check tickets and notify Calendar
         env:
           CALENDAR_WEBHOOK: "https://script.google.com/macros/s/AKfycbwZXrM2jppz-ho-aDxWCwFvY3NLpHxtWjJLIJapN4f_x4Bh8h2AGyvkBi9GxlZ-6D-SyA/exec"
         run: |
           python3 - << 'EOF'
-          import os, json, urllib.request, urllib.parse, http.cookiejar
+          import os, json, urllib.request, urllib.parse
           from datetime import datetime, timezone, timedelta
+          from playwright.sync_api import sync_playwright
 
           webhook = os.environ["CALENDAR_WEBHOOK"]
-          cj = http.cookiejar.CookieJar()
-          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-          opener.addheaders = [
-              ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
-              ("Accept", "application/json, text/plain, */*"),
-              ("Accept-Language", "uz"),
-              ("Origin", "https://eticket.uzrailpass.uz"),
-              ("Referer", "https://eticket.uzrailpass.uz/")
-          ]
-
-          # 1. Sayt bosh sahifasidan sessiya va XSRF-TOKEN olish
-          opener.open("https://eticket.uzrailpass.uz/", timeout=20).read()
-          xsrf = ""
-          for c in cj:
-              if "XSRF" in c.name.upper() or "CSRF" in c.name.upper():
-                  xsrf = urllib.parse.unquote(c.value)
-          print("Cookie soni:", len(cj), "Token olindi:", bool(xsrf))
-
           routes = [
               ("Toshkent", "2900000", "Qumqorgon", "2900255"),
               ("Toshkent", "2900000", "Termiz", "2900250")
           ]
 
-          for d in range(19):
-              date_str = (datetime.now(timezone.utc) + timedelta(hours=5, days=d)).strftime("%Y-%m-%d")
-              for fn, fc, tn, tc in routes:
-                  try:
-                      headers = {"Content-Type": "application/json"}
-                      if xsrf:
-                          headers["X-XSRF-TOKEN"] = xsrf
-                      req = urllib.request.Request(
-                          "https://eticket.uzrailpass.uz/api/v1/trains/availability",
-                          data=json.dumps({
-                              "direction": [{"depDate": date_str, "fullday": True, "type": "Forward"}],
-                              "stationFrom": fc,
-                              "stationTo": tc,
-                              "detailNumPlaces": 1,
-                              "showWithoutPlaces": 0
-                          }).encode(),
-                          headers=headers
-                      )
-                      with opener.open(req, timeout=15) as r:
-                          data = json.loads(r.read().decode())
-                          trains = data.get("express", {}).get("direction", [{}])[0].get("trains", []) or data.get("trains", [])
-                          found = []
-                          for t in trains:
-                              num = t.get("number", "Poyezd")
-                              for ptype, pinfo in (t.get("places") or {}).items():
-                                  if isinstance(pinfo, dict) and pinfo.get("count", 0) > 0:
-                                      cnt = pinfo["count"]
-                                      found.append(f"{num} ({ptype}: {cnt} ta)")
-                          if found:
-                              title = f"CHIPTA BOR: {fn} -> {tn} ({date_str})"
-                              desc = "Topilgan joylar:\n" + "\n".join(found) + "\nXarid: https://eticket.uzrailpass.uz"
-                              params = urllib.parse.urlencode({"title": title, "desc": desc})
-                              urllib.request.urlopen(f"{webhook}?{params}", timeout=15)
-                              print("YUBORILDI:", title)
-                          else:
-                              print("Joy yoq:", tn, date_str)
-                  except Exception as e:
-                      print("Xato:", tn, date_str, e)
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context(locale="uz-UZ")
+              page = context.new_page()
+
+              # 1. Haqiqiy Chrome orqali saytni ochib token va cookie olish
+              page.goto("https://eticket.uzrailpass.uz/", wait_until="networkidle", timeout=60000)
+              page.wait_for_timeout(3000)
+
+              # 2. Brauzer ichidan API ga so'rov yuborish (barcha tokenlar avtomatik ketadi)
+              for d in range(19):
+                  date_str = (datetime.now(timezone.utc) + timedelta(hours=5, days=d)).strftime("%Y-%m-%d")
+                  for fn, fc, tn, tc in routes:
+                      payload = {
+                          "direction": [{"depDate": date_str, "fullday": True, "type": "Forward"}],
+                          "stationFrom": fc,
+                          "stationTo": tc,
+                          "detailNumPlaces": 1,
+                          "showWithoutPlaces": 0
+                      }
+                      res = page.evaluate("""async (payload) => {
+                          const xsrf = document.cookie.split('; ').find(r => r.startsWith('XSRF-TOKEN='))?.split('=')[1] || '';
+                          const r = await fetch('https://eticket.uzrailpass.uz/api/v1/trains/availability', {
+                              method: 'POST',
+                              headers: {
+                                  'Content-Type': 'application/json',
+                                  'Accept': 'application/json',
+                                  'X-XSRF-TOKEN': decodeURIComponent(xsrf)
+                              },
+                              body: JSON.stringify(payload)
+                          });
+                          return { status: r.status, text: await r.text() };
+                      }""", payload)
+
+                      if res["status"] != 200:
+                          print("Xato:", tn, date_str, res["status"], res["text"][:120])
+                          continue
+
+                      data = json.loads(res["text"])
+                      trains = data.get("express", {}).get("direction", [{}])[0].get("trains", []) or data.get("trains", [])
+                      found = []
+                      for t in trains:
+                          num = t.get("number", "Poyezd")
+                          for ptype, pinfo in (t.get("places") or {}).items():
+                              if isinstance(pinfo, dict) and pinfo.get("count", 0) > 0:
+                                  cnt = pinfo["count"]
+                                  found.append(f"{num} ({ptype}: {cnt} ta)")
+                      if found:
+                          title = f"CHIPTA BOR: {fn} -> {tn} ({date_str})"
+                          desc = "Topilgan joylar:\n" + "\n".join(found) + "\nXarid: https://eticket.uzrailpass.uz"
+                          params = urllib.parse.urlencode({"title": title, "desc": desc})
+                          urllib.request.urlopen(f"{webhook}?{params}", timeout=15)
+                          print("YUBORILDI:", title)
+                      else:
+                          print("Joy yoq:", tn, date_str)
+
+              browser.close()
           EOF
