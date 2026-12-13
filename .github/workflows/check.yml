@@ -47,16 +47,13 @@ jobs:
 
               status_list = []
 
-              # 14-dekabrdan 31-dekabrgacha har bir kunni ketma-ket tekshirish
               for day in range(14, 32):
                   d_str = f"2026-12-{day:02d}"
-                  # Ekrandagi "14 dek", "15 dek" ... tugmasini aniq raqam bo'yicha topish
                   day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
                   if day_btn.count() > 0 and day_btn.is_visible():
                       day_btn.click()
                       page.wait_for_timeout(2000)
                   else:
-                      # Agar ko'rinmay turgan bo'lsa, o'ngga suruvchi strelkani bosish
                       arrows = page.locator("button:visible, span:visible, i:visible").filter(has_text=re.compile(r'^(>|›|»)$'))
                       if arrows.count() > 0:
                           arrows.last.click()
@@ -67,17 +64,16 @@ jobs:
                               page.wait_for_timeout(2000)
 
                   text = page.inner_text("body")
-                  online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
-                  clean_text = " ".join(online_blocks)
-                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
+                  # Ham onlayn, ham kassadagi barcha mavjud o'rinlarni sanash
+                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
                   total_seats = sum(seats)
 
-                  print(f"{d_str}: {total_seats} ta onlayn joy")
+                  print(f"{d_str}: {total_seats} ta joy")
                   status_list.append(f"{d_str}:{total_seats}")
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
-                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on onlayn chiptalari: https://eticket.uzrailpass.uz")
+                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari (onlayn va kassa): https://eticket.uzrailpass.uz")
                   res = urllib.request.urlopen(f"{WEBHOOK}?data={data}&desc={desc}", timeout=20).read().decode()
                   print("Webhook javobi:", res)
 
