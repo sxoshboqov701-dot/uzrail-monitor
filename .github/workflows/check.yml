@@ -22,8 +22,9 @@ jobs:
           import os, re, urllib.request, urllib.parse
           from playwright.sync_api import sync_playwright
 
-          DATES = [f"2026-12-{day:02d}" for day in range(14, 32)]
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
+          MONTHS = {"yan": "01", "fev": "02", "mar": "03", "apr": "04", "may": "05", "iyn": "06",
+                    "iyl": "07", "avg": "08", "sen": "09", "okt": "10", "noy": "11", "dek": "12"}
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
@@ -31,7 +32,7 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              # Boshlang'ich yo'nalishni 1 marta kiritish (huddi #16 yashil run kabi)
+              # Toshkent -> QUMQURGON qidirish
               inputs = page.locator("input:visible")
               inputs.nth(0).fill("Toshkent")
               page.wait_for_timeout(1200)
@@ -43,20 +44,30 @@ jobs:
               page.keyboard.press("ArrowDown")
               page.keyboard.press("Enter")
 
-              status_list = []
-              for d in DATES:
-                  try:
-                      # Sahifa yuqorisiga qaytib sanani almashtirish
-                      page.evaluate("window.scrollTo(0, 0)")
-                      date_box = page.locator("input:visible").nth(2)
-                      date_box.click()
-                      page.keyboard.press("Control+A")
-                      page.keyboard.type(d)
-                      page.keyboard.press("Enter")
-                      page.wait_for_timeout(500)
+              page.locator("button:has-text('Izlash'):visible").first.click()
+              page.wait_for_timeout(3000)
 
-                      page.locator("button:has-text('Izlash'):visible").first.click()
-                      page.wait_for_timeout(2800)
+              status_list = []
+              seen = set()
+
+              # Ekrandagi "Dush 14 dek", "Sesh 15 dek" ... tugmalarini ketma-ket bosib tekshirish
+              for _ in range(20):
+                  chips = page.locator("text=/\\d{1,2}\\s+dek/i")
+                  count = chips.count()
+                  for i in range(count):
+                      label = chips.nth(i).inner_text().strip()
+                      m = re.search(r'(\d{1,2})\s+([a-zA-Z]+)', label)
+                      if not m:
+                          continue
+                      day = int(m.group(1))
+                      mon = MONTHS.get(m.group(2).lower()[:3], "12")
+                      d_str = f"2026-{mon}-{day:02d}"
+                      if d_str in seen or day < 14:
+                          continue
+                      seen.add(d_str)
+
+                      chips.nth(i).click()
+                      page.wait_for_timeout(2200)
 
                       text = page.inner_text("body")
                       online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
@@ -64,10 +75,16 @@ jobs:
                       seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
                       total_seats = sum(seats)
 
-                      print(f"{d}: {total_seats} ta onlayn joy")
-                      status_list.append(f"{d}:{total_seats}")
-                  except Exception as err:
-                      print(f"{d}: qayta urinishda o'tkazildi ({err})")
+                      print(f"{d_str}: {total_seats} ta onlayn joy")
+                      status_list.append(f"{d_str}:{total_seats}")
+
+                  # Keyingi sanalar lentasini o'ngga surish
+                  next_btn = page.locator("button:has-text('>'), [class*='next'], [class*='right']").last
+                  if next_btn.is_visible():
+                      next_btn.click()
+                      page.wait_for_timeout(1000)
+                  else:
+                      break
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
