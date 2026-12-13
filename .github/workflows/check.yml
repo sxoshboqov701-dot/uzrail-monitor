@@ -2,7 +2,7 @@ name: UzRail Calendar Monitor
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/20 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -24,24 +24,22 @@ jobs:
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
 
-          def pick_station(page, idx, query_str):
-              inp = page.locator("input:visible").nth(idx)
-              inp.click()
-              inp.fill("")
-              page.wait_for_timeout(300)
-              inp.type(query_str, delay=100)
+          def pick_station(page, idx, name):
+              box = page.locator("input:visible").nth(idx)
+              box.click()
+              page.keyboard.press("Control+A")
+              page.keyboard.press("Backspace")
+              box.type(name, delay=120)
               page.wait_for_timeout(1500)
-
-              candidates = page.locator("[role='option']:visible, li:visible, div[class*='dropdown'] *:visible, div[class*='autocomplete'] *:visible, div[class*='select'] *:visible")
-              matched = candidates.filter(has_text=re.compile(re.escape(query_str), re.IGNORECASE))
-              if matched.count() > 0:
-                  matched.first.click()
-                  page.wait_for_timeout(600)
-                  return
-
-              page.keyboard.press("ArrowDown")
-              page.wait_for_timeout(300)
-              page.keyboard.press("Enter")
+              opt = page.locator("[role='option']:visible, li:visible").filter(
+                  has_text=re.compile(re.escape(name), re.IGNORECASE)
+              ).first
+              if opt.count() > 0:
+                  opt.click()
+              else:
+                  page.keyboard.press("ArrowDown")
+                  page.wait_for_timeout(300)
+                  page.keyboard.press("Enter")
               page.wait_for_timeout(600)
 
           with sync_playwright() as p:
@@ -50,8 +48,7 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              inputs = page.locator("input:visible")
-              if inputs.count() >= 2:
+              if page.locator("input:visible").count() >= 2:
                   pick_station(page, 0, "Toshkent")
                   pick_station(page, 1, "QUMQURGON")
 
@@ -61,18 +58,20 @@ jobs:
               page.wait_for_timeout(6000)
 
               status_list = []
+              details = []
 
               for day in range(14, 32):
                   d_str = f"2026-12-{day:02d}"
                   clicked = False
 
-                  for sel in [f"text=/\\b{day}\\s+dek/i", f"text=/^\\s*{day}\\s*$/"]:
-                      loc = page.locator(sel)
-                      for i in range(min(loc.count(), 5)):
+                  for pat in [rf"\b{day}\s+dek\b", rf"\b{day}\s+dekabr\b", rf"^\s*{day}\s*$"]:
+                      loc = page.locator(f"text=/{pat}/i")
+                      for i in range(min(loc.count(), 6)):
                           el = loc.nth(i)
                           if el.is_visible():
                               try:
-                                  el.click(timeout=2000)
+                                  el.scroll_into_view_if_needed(timeout=2500)
+                                  el.click(timeout=3000)
                                   clicked = True
                                   break
                               except Exception:
@@ -81,29 +80,44 @@ jobs:
                           break
 
                   if not clicked:
-                      arrows = page.locator("button:visible, span:visible, i:visible").filter(has_text=re.compile(r'^(>|›|»)$'))
+                      arrows = page.locator("button:visible, span:visible, i:visible").filter(
+                          has_text=re.compile(r"^(>|›|»)$")
+                      )
                       if arrows.count() > 0:
                           try:
-                              arrows.last.click(timeout=2000)
+                              arrows.last.click(timeout=2500)
                               page.wait_for_timeout(1200)
-                              loc = page.locator(f"text=/\\b{day}\\s+dek/i")
-                              if loc.count() > 0 and loc.first.is_visible():
-                                  loc.first.click(timeout=2000)
+                              loc = page.locator(rf"text=/\b{day}\s+dek/i").first
+                              if loc.count() > 0 and loc.is_visible():
+                                  loc.click(timeout=2500)
                           except Exception:
                               pass
 
                   page.wait_for_timeout(3500)
-                  text = page.inner_text("body")
-                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
-                  total_seats = sum(seats)
+                  body_text = page.inner_text("body")
+                  matches = re.findall(
+                      r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s+(\d+)\b",
+                      body_text,
+                      re.IGNORECASE,
+                  )
+                  total_seats = sum(int(cnt) for _, cnt in matches)
 
                   print(f"{d_str}: {total_seats} ta joy")
                   status_list.append(f"{d_str}:{total_seats}")
+                  if total_seats > 0:
+                      w_summary = ", ".join(f"{w}: {c}" for w, c in matches)
+                      details.append(f"{d_str} -> {w_summary}")
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
-                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari: https://eticket.uzrailpass.uz")
-                  res = urllib.request.urlopen(f"{WEBHOOK}?data={data}&desc={desc}", timeout=20).read().decode()
+                  desc_raw = (
+                      "Toshkent -> Qumqo'rg'on chiptalari:\n"
+                      + ("\n".join(details) if details else "Bo'sh joy topilmadi")
+                      + "\nhttps://eticket.uzrailpass.uz/uz/pages/trains-page"
+                  )
+                  desc = urllib.parse.quote(desc_raw)
+                  url = f"{WEBHOOK}&data={data}&desc={desc}" if "?" in WEBHOOK else f"{WEBHOOK}?data={data}&desc={desc}"
+                  res = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
                   print("Webhook javobi:", res)
 
               browser.close()
