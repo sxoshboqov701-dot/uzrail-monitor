@@ -19,7 +19,7 @@ jobs:
           WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
           python3 - << 'EOF'
-          import os, urllib.request, urllib.parse
+          import os, re, urllib.request, urllib.parse
           from playwright.sync_api import sync_playwright
 
           DATES = [f"2026-12-{day:02d}" for day in range(14, 32)]
@@ -27,44 +27,27 @@ jobs:
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page(viewport={"width": 1280, "height": 800})
-              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
-              page.wait_for_timeout(4000)
+              page = browser.new_page()
+              status_list = []
 
-              inputs = page.locator("input:visible")
-              inputs.nth(0).fill("Toshkent")
-              page.wait_for_timeout(1500)
-              page.keyboard.press("ArrowDown")
-              page.keyboard.press("Enter")
-
-              inputs.nth(1).fill("QUMQURGON")
-              page.wait_for_timeout(1500)
-              page.keyboard.press("ArrowDown")
-              page.keyboard.press("Enter")
-
-              found = []
               for d in DATES:
-                  inputs.nth(2).fill(d)
-                  page.keyboard.press("Enter")
-                  page.locator("button:has-text('Izlash'):visible").click()
-                  page.wait_for_timeout(3000)
+                  url = f"https://eticket.uzrailpass.uz/uz/pages/trains-page?from=2900000&to=2900830&date={d}"
+                  page.goto(url, timeout=60000)
+                  page.wait_for_timeout(3500)
                   text = page.inner_text("body")
-                  if "Joylar qolmagan" in text and "so'm" not in text:
-                      print(f"{d}: joy yo'q")
-                  elif "082" in text or "080" in text or "129" in text:
-                      if text.count("Joylar qolmagan") < text.count("QUMQURGON"):
-                          print(f"{d}: BO'SH JOY BOR!")
-                          found.append(d)
-                      else:
-                          print(f"{d}: joy yo'q")
-                  else:
-                      print(f"{d}: poyezdlar hali ochilmagan")
 
-              if found and WEBHOOK:
-                  title = urllib.parse.quote(f"🚂 UZRAIL JOY CHIQDI: {', '.join(found)}")
-                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptasi ochildi! Tezda kirib oling: https://eticket.uzrailpass.uz")
-                  urllib.request.urlopen(f"{WEBHOOK}?title={title}&desc={desc}", timeout=15)
-                  print("Calendar bildirishnomasi yuborildi!")
+                  # Sahifadagi bo'sh o'rinlar sonini sanash (masalan: "Platskart 12" yoki "Kupe 4")
+                  seats = [int(x) for x in re.findall(r'(?:Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
+                  total_seats = sum(seats)
+
+                  print(f"{d}: {total_seats} ta joy")
+                  status_list.append(f"{d}:{total_seats}")
+
+              if status_list and WEBHOOK:
+                  data = urllib.parse.quote("|".join(status_list))
+                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari holati: https://eticket.uzrailpass.uz")
+                  res = urllib.request.urlopen(f"{WEBHOOK}?data={data}&desc={desc}", timeout=20).read().decode()
+                  print("Webhook javobi:", res)
 
               browser.close()
           EOF
