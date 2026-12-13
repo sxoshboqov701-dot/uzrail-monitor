@@ -31,27 +31,25 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              # Toshkent va Qumqo'rg'on maydonlarini to'ldirish
-              page.locator("input[placeholder*='Qayerdan'], input[placeholder*='Откуда']").first.fill("Toshkent")
-              page.wait_for_timeout(1200)
+              inputs = page.locator("input:visible")
+              inputs.nth(0).fill("Toshkent")
+              page.wait_for_timeout(1500)
               page.keyboard.press("ArrowDown")
               page.keyboard.press("Enter")
 
-              page.locator("input[placeholder*='Qayerga'], input[placeholder*='Куда']").first.fill("QUMQURGON")
-              page.wait_for_timeout(1200)
+              inputs.nth(1).fill("QUMQURGON")
+              page.wait_for_timeout(1500)
               page.keyboard.press("ArrowDown")
               page.keyboard.press("Enter")
 
               status_list = []
               for d in DATES:
-                  date_input = page.locator("input[type='date'], input[placeholder*='Sana'], input[placeholder*='Дата']").first
-                  date_input.fill(d)
+                  inputs.nth(2).fill(d)
                   page.keyboard.press("Enter")
-                  page.locator("button:has-text('Izlash')").first.click()
+                  page.locator("button:has-text('Izlash'):visible").first.click()
                   page.wait_for_timeout(3000)
 
                   text = page.inner_text("body")
-                  # "Faqat kassada sotiladi" bloklarini olib tashlab, faqat onlayn olinadigan joylarni sanash
                   online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
                   clean_text = " ".join(online_blocks)
                   seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
