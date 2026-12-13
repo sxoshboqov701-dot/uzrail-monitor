@@ -27,37 +27,47 @@ jobs:
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page(viewport={"width": 1280, "height": 800})
+              page = browser.new_page(viewport={"width": 1280, "height": 900})
+              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
+              page.wait_for_timeout(4000)
+
+              # Boshlang'ich yo'nalishni 1 marta kiritish (huddi #16 yashil run kabi)
+              inputs = page.locator("input:visible")
+              inputs.nth(0).fill("Toshkent")
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
+
+              inputs.nth(1).fill("QUMQURGON")
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
+
               status_list = []
-
               for d in DATES:
-                  page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
-                  page.wait_for_timeout(2500)
+                  try:
+                      # Sahifa yuqorisiga qaytib sanani almashtirish
+                      page.evaluate("window.scrollTo(0, 0)")
+                      date_box = page.locator("input:visible").nth(2)
+                      date_box.click()
+                      page.keyboard.press("Control+A")
+                      page.keyboard.type(d)
+                      page.keyboard.press("Enter")
+                      page.wait_for_timeout(500)
 
-                  inputs = page.locator("input:visible")
-                  inputs.nth(0).fill("Toshkent")
-                  page.wait_for_timeout(800)
-                  page.keyboard.press("ArrowDown")
-                  page.keyboard.press("Enter")
+                      page.locator("button:has-text('Izlash'):visible").first.click()
+                      page.wait_for_timeout(2800)
 
-                  inputs.nth(1).fill("QUMQURGON")
-                  page.wait_for_timeout(800)
-                  page.keyboard.press("ArrowDown")
-                  page.keyboard.press("Enter")
+                      text = page.inner_text("body")
+                      online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
+                      clean_text = " ".join(online_blocks)
+                      seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
+                      total_seats = sum(seats)
 
-                  inputs.nth(2).fill(d)
-                  page.keyboard.press("Enter")
-                  page.locator("button:has-text('Izlash'):visible").first.click()
-                  page.wait_for_timeout(2500)
-
-                  text = page.inner_text("body")
-                  online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
-                  clean_text = " ".join(online_blocks)
-                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
-                  total_seats = sum(seats)
-
-                  print(f"{d}: {total_seats} ta onlayn joy")
-                  status_list.append(f"{d}:{total_seats}")
+                      print(f"{d}: {total_seats} ta onlayn joy")
+                      status_list.append(f"{d}:{total_seats}")
+                  except Exception as err:
+                      print(f"{d}: qayta urinishda o'tkazildi ({err})")
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
