@@ -1,0 +1,56 @@
+name: UzRail Calendar Monitor
+on:
+  schedule:
+    - cron: '*/10 * * * *' # Har 10 daqiqada (kompyuter o'chiq bo'lsa ham)
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check tickets and notify Calendar
+        env:
+          CALENDAR_WEBHOOK: "https://script.google.com/macros/s/AKfycbwZXrM2jppz-ho-aDxWCwFvY3NLpHxtWjJLIJapN4f_x4Bh8h2AGyvkBi9GxlZ-6D-SyA/exec"
+        run: |
+          python3 -c '
+          import os, json, urllib.request, urllib.parse
+          from datetime import datetime, timedelta
+
+          webhook = os.environ["CALENDAR_WEBHOOK"]
+          routes = [
+              ("Toshkent", "2900000", "Qumqorgon", "2900255"),
+              ("Toshkent", "2900000", "Termiz", "2900250")
+          ]
+
+          for d in range(19):
+              date_str = (datetime.utcnow() + timedelta(hours=5, days=d)).strftime("%Y-%m-%d")
+              for fn, fc, tn, tc in routes:
+                  try:
+                      req = urllib.request.Request(
+                          "https://eticket.uzrailpass.uz/api/v1/trains/availability",
+                          data=json.dumps({
+                              "direction": [{"depDate": date_str, "fullday": True, "type": "Forward"}],
+                              "stationFrom": fc,
+                              "stationTo": tc,
+                              "detailNumPlaces": 1,
+                              "showWithoutPlaces": 0
+                          }).encode(),
+                          headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+                      )
+                      with urllib.request.urlopen(req, timeout=15) as r:
+                          data = json.loads(r.read().decode())
+                          trains = data.get("express", {}).get("direction", [{}])[0].get("trains", []) or data.get("trains", [])
+                          found = []
+                          for t in trains:
+                              for ptype, pinfo in (t.get("places") or {}).items():
+                                  if isinstance(pinfo, dict) and pinfo.get("count", 0) > 0:
+                                      found.append(f"{t.get(\"number\", \"Poyezd\")} ({ptype}: {pinfo[\"count\"]} ta)")
+                          if found:
+                              title = f"CHIPTA BOR: {fn} -> {tn} ({date_str})"
+                              desc = "Topilgan joylar:\n" + "\n".join(found) + "\nXarid: https://eticket.uzrailpass.uz"
+                              params = urllib.parse.urlencode({"title": title, "desc": desc})
+                              urllib.request.urlopen(f"{webhook}?{params}", timeout=15)
+                              print("YUBORILDI:", title)
+                  except Exception as e:
+                      print(tn, date_str, e)
+          '
