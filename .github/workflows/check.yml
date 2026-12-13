@@ -27,11 +27,11 @@ jobs:
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page()
+              page = browser.new_page(viewport={"width": 1280, "height": 800})
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              inputs = page.locator("input")
+              inputs = page.locator("input:visible")
               inputs.nth(0).fill("Toshkent")
               page.wait_for_timeout(1500)
               page.keyboard.press("ArrowDown")
@@ -46,7 +46,7 @@ jobs:
               for d in DATES:
                   inputs.nth(2).fill(d)
                   page.keyboard.press("Enter")
-                  page.locator("button:has-text('Izlash')").click()
+                  page.locator("button:has-text('Izlash'):visible").click()
                   page.wait_for_timeout(3000)
                   text = page.inner_text("body")
                   if "Joylar qolmagan" in text and "so'm" not in text:
