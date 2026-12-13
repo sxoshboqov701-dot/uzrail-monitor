@@ -37,6 +37,7 @@ jobs:
               browser = p.chromium.launch(headless=True)
               page = browser.new_page(locale="uz-UZ")
               page.goto("https://eticket.uzrailpass.uz/uz", wait_until="domcontentloaded", timeout=60000)
+              page.wait_for_selector("input:visible", state="visible", timeout=60000)
 
               def form_controls():
                   inputs = page.locator("input:visible")
