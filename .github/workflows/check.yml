@@ -30,20 +30,19 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              # Toshkent -> QUMQURGON kiritish
               inputs = page.locator("input:visible")
+              inputs.nth(0).click()
               inputs.nth(0).fill("Toshkent")
-              page.wait_for_timeout(1200)
-              page.keyboard.press("ArrowDown")
-              page.keyboard.press("Enter")
+              page.wait_for_timeout(1500)
+              page.locator("text=/Toshkent/i").last.click()
 
+              inputs.nth(1).click()
               inputs.nth(1).fill("QUMQURGON")
-              page.wait_for_timeout(1200)
-              page.keyboard.press("ArrowDown")
-              page.keyboard.press("Enter")
+              page.wait_for_timeout(1500)
+              page.locator("text=/QUMQURGON/i").last.click()
 
               page.locator("button:has-text('Izlash'):visible").first.click()
-              page.wait_for_timeout(3000)
+              page.wait_for_timeout(4000)
 
               status_list = []
 
@@ -52,7 +51,7 @@ jobs:
                   day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
                   if day_btn.count() > 0 and day_btn.is_visible():
                       day_btn.click()
-                      page.wait_for_timeout(2000)
+                      page.wait_for_timeout(2500)
                   else:
                       arrows = page.locator("button:visible, span:visible, i:visible").filter(has_text=re.compile(r'^(>|›|»)$'))
                       if arrows.count() > 0:
@@ -61,10 +60,9 @@ jobs:
                           day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
                           if day_btn.count() > 0 and day_btn.is_visible():
                               day_btn.click()
-                              page.wait_for_timeout(2000)
+                              page.wait_for_timeout(2500)
 
                   text = page.inner_text("body")
-                  # Ham onlayn, ham kassadagi barcha mavjud o'rinlarni sanash
                   seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
                   total_seats = sum(seats)
 
