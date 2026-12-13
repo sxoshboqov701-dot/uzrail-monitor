@@ -18,99 +18,94 @@ jobs:
           CALENDAR_WEBHOOK: "https://script.google.com/macros/s/AKfycbwZXrM2jppz-ho-aDxWCwFvY3NLpHxtWjJLIJapN4f_x4Bh8h2AGyvkBi9GxlZ-6D-SyA/exec"
         run: |
           python3 - << 'EOF'
-          import os, json, urllib.request, urllib.parse
+          import os, re, urllib.request, urllib.parse
           from datetime import datetime, timezone, timedelta
           from playwright.sync_api import sync_playwright
 
           webhook = os.environ["CALENDAR_WEBHOOK"]
           routes = [
-              ("Toshkent", "2900000", "Qumqorgon", "2900255"),
-              ("Toshkent", "2900000", "Termiz", "2900250")
+              ("Toshkent", "Qumqorgon"),
+              ("Toshkent", "Termiz")
           ]
+
+          from_words = re.compile(r"from|departure|ketish|qayerdan|jo['’]nash|откуда", re.I)
+          to_words = re.compile(r"to|arrival|kelish|qayerga|куда", re.I)
+          date_words = re.compile(r"date|sana|kun|дата", re.I)
+          search_words = re.compile(r"qidir|search|поиск|найти", re.I)
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
               page = browser.new_page(locale="uz-UZ")
+              page.goto("https://eticket.uzrailpass.uz/uz", wait_until="domcontentloaded", timeout=60000)
 
-              # Saytning o'zi olgan API javoblarini tutib olish
-              responses = []
-              def on_response(resp):
-                  if "trains/availability" in resp.url and resp.status == 200:
-                      try:
-                          responses.append(resp.json())
-                      except Exception:
-                          pass
+              def form_controls():
+                  inputs = page.locator("input:visible")
+                  details = inputs.evaluate_all("""els => els.map(el => ({
+                      type: el.type,
+                      name: el.name || '',
+                      placeholder: el.placeholder || '',
+                      aria: el.getAttribute('aria-label') || '',
+                      labels: el.labels ? Array.from(el.labels, label => label.innerText).join(' ') : ''
+                  }))""")
+                  descriptions = [" ".join(str(value) for value in field.values()) for field in details]
+                  source_idx = next((i for i, text in enumerate(descriptions) if from_words.search(text)), None)
+                  target_idx = next((i for i, text in enumerate(descriptions) if to_words.search(text)), None)
+                  date_idx = next((i for i, field in enumerate(details) if field["type"] == "date"), None)
+                  if date_idx is None:
+                      date_idx = next((i for i, text in enumerate(descriptions) if date_words.search(text)), None)
 
-              page.on("response", on_response)
+                  candidates = [i for i, field in enumerate(details) if field["type"] not in ("date", "hidden", "submit") and i != date_idx]
+                  if source_idx is None:
+                      source_idx = candidates[0] if candidates else None
+                  if target_idx is None:
+                      target_idx = next((i for i in candidates if i != source_idx), None)
+                  if date_idx is None:
+                      date_idx = next((i for i in range(len(details)) if i not in (source_idx, target_idx)), None)
+                  if source_idx is None or target_idx is None or date_idx is None:
+                      raise RuntimeError(f"Could not identify station and date fields: {details}")
+                  return inputs.nth(source_idx), inputs.nth(target_idx), inputs.nth(date_idx), details[date_idx]["type"]
 
-              # Bosh sahifaga kirib, bir marta qidirish (sayt o'zi token olib ishga tushadi)
-              page.goto("https://eticket.uzrailpass.uz/uz", wait_until="networkidle", timeout=60000)
-              page.wait_for_timeout(2000)
-
-              # LocalStorage / SessionStorage dagi barcha tokenlarni olish
-              storage = page.evaluate("""() => {
-                  let out = {};
-                  for (let i = 0; i < localStorage.length; i++) {
-                      let k = localStorage.key(i);
-                      out[k] = localStorage.getItem(k);
-                  }
-                  for (let i = 0; i < sessionStorage.length; i++) {
-                      let k = sessionStorage.key(i);
-                      out[k] = sessionStorage.getItem(k);
-                  }
-                  return out;
-              }""")
-              print("Storage kalitlari:", list(storage.keys()))
-
-              # Tokenni topish
-              token = ""
-              for k, v in storage.items():
-                  if v and ("eyJ" in v or "token" in k.lower()):
-                      token = v.strip('"')
-                      if "eyJ" in token:
-                          break
+              def select_station(field, station):
+                  field.fill(station)
+                  option = page.locator('[role="option"], mat-option').filter(has_text=re.compile(re.escape(station), re.I)).first
+                  option.wait_for(state="visible", timeout=15000)
+                  option.click()
 
               for d in range(19):
-                  date_str = (datetime.now(timezone.utc) + timedelta(hours=5, days=d)).strftime("%Y-%m-%d")
-                  for fn, fc, tn, tc in routes:
-                      payload = {
-                          "direction": [{"depDate": date_str, "fullday": True, "type": "Forward"}],
-                          "stationFrom": fc,
-                          "stationTo": tc,
-                          "detailNumPlaces": 1,
-                          "showWithoutPlaces": 0
-                      }
-                      res = page.evaluate("""async ({payload, token}) => {
-                          const headers = {'Content-Type': 'application/json', 'Accept': 'application/json'};
-                          if (token) headers['Authorization'] = token.startsWith('Bearer ') ? token : 'Bearer ' + token;
-                          const r = await fetch('https://eticket.uzrailpass.uz/api/v1/trains/availability', {
-                              method: 'POST',
-                              headers,
-                              body: JSON.stringify(payload)
-                          });
-                          return { status: r.status, text: await r.text() };
-                      }""", {"payload": payload, "token": token})
+                  date = datetime.now(timezone.utc) + timedelta(hours=5, days=d)
+                  date_str = date.strftime("%Y-%m-%d")
+                  for from_name, to_name in routes:
+                      from_field, to_field, date_field, date_type = form_controls()
+                      select_station(from_field, from_name)
+                      select_station(to_field, to_name)
+                      date_field.fill(date_str if date_type == "date" else date.strftime("%d.%m.%Y"))
 
-                      if res["status"] != 200:
-                          print("Xato:", tn, date_str, res["status"])
+                      search_button = page.get_by_role("button", name=search_words).first
+                      if search_button.count() == 0:
+                          raise RuntimeError("Train search button was not found on the ticket page")
+                      with page.expect_response(lambda response: "/api/v1/trains/availability" in response.url, timeout=60000) as response_info:
+                          search_button.click()
+                      response = response_info.value
+                      if response.status != 200:
+                          print("Xato:", to_name, date_str, response.status)
                           continue
 
-                      data = json.loads(res["text"])
+                      data = response.json()
                       trains = data.get("express", {}).get("direction", [{}])[0].get("trains", []) or data.get("trains", [])
                       found = []
-                      for t in trains:
-                          num = t.get("number", "Poyezd")
-                          for ptype, pinfo in (t.get("places") or {}).items():
-                              if isinstance(pinfo, dict) and pinfo.get("count", 0) > 0:
-                                  found.append(f"{num} ({ptype}: {pinfo['count']} ta)")
+                      for train in trains:
+                          number = train.get("number", "Poyezd")
+                          for place_type, place_info in (train.get("places") or {}).items():
+                              if isinstance(place_info, dict) and place_info.get("count", 0) > 0:
+                                  found.append(f"{number} ({place_type}: {place_info['count']} ta)")
                       if found:
-                          title = f"CHIPTA BOR: {fn} -> {tn} ({date_str})"
+                          title = f"CHIPTA BOR: {from_name} -> {to_name} ({date_str})"
                           desc = "Topilgan joylar:\n" + "\n".join(found) + "\nXarid: https://eticket.uzrailpass.uz"
                           params = urllib.parse.urlencode({"title": title, "desc": desc})
                           urllib.request.urlopen(f"{webhook}?{params}", timeout=15)
                           print("YUBORILDI:", title)
                       else:
-                          print("Joy yoq:", tn, date_str)
+                          print("Joy yoq:", to_name, date_str)
 
               browser.close()
           EOF
