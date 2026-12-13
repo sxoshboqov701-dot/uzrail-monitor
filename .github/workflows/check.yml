@@ -31,15 +31,15 @@ jobs:
               page.wait_for_timeout(4000)
 
               inputs = page.locator("input:visible")
-              inputs.nth(0).click()
               inputs.nth(0).fill("Toshkent")
-              page.wait_for_timeout(1500)
-              page.locator("text=/Toshkent/i").last.click()
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
 
-              inputs.nth(1).click()
               inputs.nth(1).fill("QUMQURGON")
-              page.wait_for_timeout(1500)
-              page.locator("text=/QUMQURGON/i").last.click()
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
 
               page.locator("button:has-text('Izlash'):visible").first.click()
               page.wait_for_timeout(4000)
