@@ -1,7 +1,7 @@
 name: UzRail Calendar Monitor
 on:
   schedule:
-    - cron: '*/10 * * * *' # Har 10 daqiqada (kompyuter o'chiq bo'lsa ham)
+    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -12,7 +12,7 @@ jobs:
         env:
           CALENDAR_WEBHOOK: "https://script.google.com/macros/s/AKfycbwZXrM2jppz-ho-aDxWCwFvY3NLpHxtWjJLIJapN4f_x4Bh8h2AGyvkBi9GxlZ-6D-SyA/exec"
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           import os, json, urllib.request, urllib.parse
           from datetime import datetime, timedelta
 
@@ -42,15 +42,19 @@ jobs:
                           trains = data.get("express", {}).get("direction", [{}])[0].get("trains", []) or data.get("trains", [])
                           found = []
                           for t in trains:
+                              num = t.get("number", "Poyezd")
                               for ptype, pinfo in (t.get("places") or {}).items():
                                   if isinstance(pinfo, dict) and pinfo.get("count", 0) > 0:
-                                      found.append(f"{t.get(\"number\", \"Poyezd\")} ({ptype}: {pinfo[\"count\"]} ta)")
+                                      cnt = pinfo["count"]
+                                      found.append(f"{num} ({ptype}: {cnt} ta)")
                           if found:
                               title = f"CHIPTA BOR: {fn} -> {tn} ({date_str})"
                               desc = "Topilgan joylar:\n" + "\n".join(found) + "\nXarid: https://eticket.uzrailpass.uz"
                               params = urllib.parse.urlencode({"title": title, "desc": desc})
                               urllib.request.urlopen(f"{webhook}?{params}", timeout=15)
                               print("YUBORILDI:", title)
+                          else:
+                              print("Joy yoq:", tn, date_str)
                   except Exception as e:
-                      print(tn, date_str, e)
-          '
+                      print("Xato:", tn, date_str, e)
+          EOF
