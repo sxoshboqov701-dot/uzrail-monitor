@@ -24,27 +24,37 @@ jobs:
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
 
+          def pick_station(page, idx, query_str):
+              inp = page.locator("input:visible").nth(idx)
+              inp.click()
+              inp.fill("")
+              page.wait_for_timeout(300)
+              inp.type(query_str, delay=100)
+              page.wait_for_timeout(1500)
+
+              # Ekranda ko'rinib turgan ro'yxat elementlaridan mosini bosish
+              candidates = page.locator("[role='option']:visible, li:visible, div[class*='dropdown'] *:visible, div[class*='autocomplete'] *:visible, div[class*='select'] *:visible")
+              matched = candidates.filter(has_text=re.compile(re.escape(query_str), re.IGNORECASE))
+              if matched.count() > 0:
+                  matched.first.click()
+                  page.wait_for_timeout(600)
+                  return
+
+              page.keyboard.press("ArrowDown")
+              page.wait_for_timeout(300)
+              page.keyboard.press("Enter")
+              page.wait_for_timeout(600)
+
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
               page = browser.new_page(viewport={"width": 1280, "height": 900})
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
-              page.wait_for_timeout(5000)
+              page.wait_for_timeout(4000)
 
               inputs = page.locator("input:visible")
               if inputs.count() >= 2:
-                  inputs.nth(0).click()
-                  inputs.nth(0).fill("Toshkent")
-                  page.wait_for_timeout(1500)
-                  page.keyboard.press("ArrowDown")
-                  page.wait_for_timeout(300)
-                  page.keyboard.press("Enter")
-
-                  inputs.nth(1).click()
-                  inputs.nth(1).fill("QUMQURGON")
-                  page.wait_for_timeout(1500)
-                  page.keyboard.press("ArrowDown")
-                  page.wait_for_timeout(300)
-                  page.keyboard.press("Enter")
+                  pick_station(page, 0, "Toshkent")
+                  pick_station(page, 1, "QUMQURGON")
 
               search_btn = page.locator("button:has-text('Izlash'):visible").first
               if search_btn.count() > 0:
