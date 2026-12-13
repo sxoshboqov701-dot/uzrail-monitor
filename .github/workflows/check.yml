@@ -119,23 +119,40 @@ jobs:
               if not candidates:
                   return None
               _, _, _, index, item = min(candidates)
-              elements.nth(index).scroll_into_view_if_needed(timeout=2500)
-              elements.nth(index).click(timeout=3000)
+              target = elements.nth(index)
+              target.scroll_into_view_if_needed(timeout=2500)
+              target.click(timeout=3000)
+              page.wait_for_timeout(400)
               return {
                   "label": " ".join((item["text"], item["aria"], item["title"])).strip(),
-                  "aria_pressed": item["pressed"],
-                  "aria_selected": item["selected"],
-                  "class": item["className"],
+                  "aria_pressed_before": item["pressed"],
+                  "aria_selected_before": item["selected"],
+                  "class_before": item["className"],
+                  "aria_pressed_after": target.get_attribute("aria-pressed"),
+                  "aria_selected_after": target.get_attribute("aria-selected"),
+                  "class_after": target.get_attribute("class"),
               }
 
           def date_diagnostics(page, day, date_text, clicked):
               lines = [line.strip() for line in date_text.splitlines() if line.strip()]
               relevant = [line for line in lines if MONTH_RE.search(line) or re.search(rf"(?<!\d){day}(?!\d)", line)]
               headings = page.locator("h1, h2, h3").all_inner_texts()
+              selected = page.locator(
+                  "button:visible, [role='button']:visible, a:visible, li:visible, div:visible, span:visible"
+              ).evaluate_all("""els => els.map(el => ({
+                  text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+                  pressed: el.getAttribute('aria-pressed'),
+                  selected: el.getAttribute('aria-selected'),
+                  className: typeof el.className === 'string' ? el.className : ''
+              })).filter(item => item.text.length <= 60 && (
+                  item.pressed === 'true' || item.selected === 'true' ||
+                  /(^|\\s)(active|selected|current)(\\s|$)/i.test(item.className)
+              )).slice(0, 12)""")
               print(f"\n=== Sana tekshiruvi: 2026-12-{day:02d} ===")
               print(f"Sana tugmasi bosildi: {clicked!r}")
               print("Sarlavhalar:", " | ".join(text.strip() for text in headings if text.strip()) or "(topilmadi)")
               print("Sana ko'rsatilgan matnlar:", " | ".join(relevant[:12]) or "(topilmadi)")
+              print("Tanlangan sana elementlari:", selected or "(aria/class belgilari topilmadi)")
               print("Sahifa matni boshi:", re.sub(r"\s+", " ", date_text)[:900] or "(bo'sh)")
 
           if not WEBHOOK:
