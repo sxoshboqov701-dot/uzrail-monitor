@@ -22,107 +22,203 @@ jobs:
           import os, re, urllib.request, urllib.parse
           from playwright.sync_api import sync_playwright
 
-          WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
+          WEBHOOK = os.environ.get("WEBHOOK", "").strip()
+          PAGE_URL = "https://eticket.uzrailpass.uz/uz/pages/trains-page"
+          MONTH_RE = re.compile(r"\b(?:dek(?:abr)?|dec(?:ember)?)\b|декабр", re.IGNORECASE)
+          CATEGORY_RE = re.compile(
+              r"(?<!\w)(?P<label>plaskartli|platskartli|platskart|плацкарт(?:ный|ное|ные)?|"
+              r"kupe|купе|lyuks|люкс|sv|св|o['’`]?rindiqli|o['’`]?rindiq|сидяч(?:ий|ие|ее)|"
+              r"umumiy|общий)(?!\w)",
+              re.IGNORECASE,
+          )
+          COUNT_RE = re.compile(r"^\s*(?:[:：=–—-]\s*)?(\d{1,4})(?!\d)(?:\s*(?:ta|мест(?:а|о)?))?\s*$", re.IGNORECASE)
+          NO_SEATS_RE = re.compile(
+              r"joylar\s+qolmagan|bo['’`]?sh\s+joy\s+yo['’`]?q|мест\s+нет|нет\s+мест|"
+              r"свободных\s+мест\s+нет|no\s+seats|sold\s+out|рейсов\s+не\s+найдено",
+              re.IGNORECASE,
+          )
 
-          def pick_station(page, idx, name):
-              box = page.locator("input:visible").nth(idx)
-              box.click()
-              page.keyboard.press("Control+A")
-              page.keyboard.press("Backspace")
-              box.type(name, delay=120)
-              page.wait_for_timeout(1500)
-              opt = page.locator("[role='option']:visible, li:visible").filter(
-                  has_text=re.compile(re.escape(name), re.IGNORECASE)
-              ).first
-              if opt.count() > 0:
-                  opt.click()
-              else:
-                  page.keyboard.press("ArrowDown")
-                  page.wait_for_timeout(300)
-                  page.keyboard.press("Enter")
-              page.wait_for_timeout(600)
+          def canonical_category(label):
+              value = label.casefold()
+              if value.startswith(("plaskart", "platskart", "плацкарт")):
+                  return "Plaskartli/Platskart"
+              if value in ("kupe", "купе"):
+                  return "Kupe"
+              if value in ("lyuks", "люкс"):
+                  return "Lyuks"
+              if value in ("sv", "св"):
+                  return "SV"
+              if value.startswith(("o'", "o’", "o`", "сидяч")) or value == "o'rindiq":
+                  return "O'rindiqli"
+              return "Umumiy"
+
+          def parse_seats(body_text):
+              lines = [re.sub(r"\s+", " ", line).strip() for line in body_text.splitlines()]
+              found = []
+              for line_index, line in enumerate(lines):
+                  for match in CATEGORY_RE.finditer(line):
+                      tail = line[match.end():]
+                      count_match = COUNT_RE.match(tail)
+                      if not count_match:
+                          prefix = line[:match.start()]
+                          count_match = re.search(r"(\d{1,4})\s*(?:ta|мест(?:а|о)?)?\s*$", prefix, re.IGNORECASE)
+                      if not count_match:
+                          for nearby in lines[line_index + 1:line_index + 3]:
+                              if CATEGORY_RE.search(nearby):
+                                  break
+                              count_match = COUNT_RE.match(nearby)
+                              if count_match:
+                                  break
+                      if count_match:
+                          found.append((canonical_category(match.group("label")), int(count_match.group(1))))
+              return found
+
+          def click_next_date(page):
+              controls = page.locator("button:visible, [role='button']:visible, a:visible")
+              metadata = controls.evaluate_all("""els => els.map(el => ({
+                  text: (el.innerText || el.textContent || '').trim(),
+                  aria: el.getAttribute('aria-label') || '',
+                  title: el.getAttribute('title') || ''
+              }))""")
+              next_re = re.compile(r"^(?:>|›|»|→|next|следующ\w*|keyingi)$", re.IGNORECASE)
+              for index, item in enumerate(metadata):
+                  label = " ".join((item["text"], item["aria"], item["title"])).strip()
+                  if next_re.search(label):
+                      controls.nth(index).click(timeout=2500)
+                      page.wait_for_timeout(700)
+                      return True
+              return False
 
           def click_date_item(page, day):
-              # Sahifada ko'rinadigan barcha elementlardan "15 dek" yoki "15" + "dek" borini topish
-              candidates = page.locator("button:visible, a:visible, div:visible, span:visible, li:visible")
-              n = candidates.count()
-              for i in range(n):
-                  el = candidates.nth(i)
-                  try:
-                      txt = (el.inner_text(timeout=400) or "").strip()
-                  except Exception:
+              selector = "button:visible, [role='button']:visible, a:visible, li:visible, div:visible, span:visible"
+              elements = page.locator(selector)
+              metadata = elements.evaluate_all("""els => els.map(el => ({
+                  tag: el.tagName.toLowerCase(),
+                  text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+                  aria: el.getAttribute('aria-label') || '',
+                  title: el.getAttribute('title') || '',
+                  className: typeof el.className === 'string' ? el.className : '',
+                  pressed: el.getAttribute('aria-pressed'),
+                  selected: el.getAttribute('aria-selected')
+              }))""")
+              day_re = re.compile(rf"(?<!\d){day}(?!\d)")
+              candidates = []
+              priority = {"button": 0, "a": 1, "li": 2, "div": 3, "span": 4}
+              for index, item in enumerate(metadata):
+                  text = " ".join((item["text"], item["aria"], item["title"])).strip()
+                  if len(text) > 40 or not day_re.search(text):
                       continue
-                  if len(txt) <= 25 and re.search(rf"\b{day}\b", txt) and re.search(r"dek", txt, re.IGNORECASE):
-                      box = el.bounding_box()
-                      if box and box["width"] > 15 and box["height"] > 15:
-                          try:
-                              el.scroll_into_view_if_needed(timeout=2000)
-                              el.click(timeout=3000)
-                              return True
-                          except Exception:
-                              pass
-              return False
+                  has_month = bool(MONTH_RE.search(text))
+                  numeric_tokens = re.findall(r"(?<!\d)\d{1,4}(?!\d)", text)
+                  day_only = len(numeric_tokens) == 1 and int(numeric_tokens[0]) == day
+                  if has_month or day_only:
+                      candidates.append((0 if has_month else 1, len(text), priority.get(item["tag"], 5), index, item))
+              if not candidates:
+                  return None
+              _, _, _, index, item = min(candidates)
+              elements.nth(index).scroll_into_view_if_needed(timeout=2500)
+              elements.nth(index).click(timeout=3000)
+              return {
+                  "label": " ".join((item["text"], item["aria"], item["title"])).strip(),
+                  "aria_pressed": item["pressed"],
+                  "aria_selected": item["selected"],
+                  "class": item["className"],
+              }
+
+          def date_diagnostics(page, day, date_text, clicked):
+              lines = [line.strip() for line in date_text.splitlines() if line.strip()]
+              relevant = [line for line in lines if MONTH_RE.search(line) or re.search(rf"(?<!\d){day}(?!\d)", line)]
+              headings = page.locator("h1, h2, h3").all_inner_texts()
+              print(f"\n=== Sana tekshiruvi: 2026-12-{day:02d} ===")
+              print(f"Sana tugmasi bosildi: {clicked!r}")
+              print("Sarlavhalar:", " | ".join(text.strip() for text in headings if text.strip()) or "(topilmadi)")
+              print("Sana ko'rsatilgan matnlar:", " | ".join(relevant[:12]) or "(topilmadi)")
+              print("Sahifa matni boshi:", re.sub(r"\s+", " ", date_text)[:900] or "(bo'sh)")
+
+          if not WEBHOOK:
+              raise RuntimeError("CALENDAR_WEBHOOK Actions secret is empty or missing")
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page(viewport={"width": 1366, "height": 900})
-              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
+              page = browser.new_page(viewport={"width": 1366, "height": 900}, locale="uz-UZ")
+              page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=60000)
               page.wait_for_timeout(4000)
 
-              if page.locator("input:visible").count() >= 2:
-                  pick_station(page, 0, "Toshkent")
-                  pick_station(page, 1, "QUMQURGON")
+              inputs = page.locator("input:visible")
+              if inputs.count() < 2:
+                  raise RuntimeError(f"Station inputs not found; visible input count={inputs.count()}, page title={page.title()!r}")
 
-              search_btn = page.locator("button:has-text('Izlash'):visible").first
-              if search_btn.count() > 0:
-                  search_btn.click()
+              def pick_station(idx, name):
+                  box = page.locator("input:visible").nth(idx)
+                  box.click()
+                  page.keyboard.press("Control+A")
+                  page.keyboard.press("Backspace")
+                  box.fill(name)
+                  page.wait_for_timeout(1500)
+                  option = page.locator("[role='option']:visible, li:visible").filter(
+                      has_text=re.compile(re.escape(name), re.IGNORECASE)
+                  ).first
+                  if option.count() > 0:
+                      option.click()
+                  else:
+                      page.keyboard.press("ArrowDown")
+                      page.keyboard.press("Enter")
+                  page.wait_for_timeout(600)
+                  print(f"Tanlangan stansiya {idx + 1}: {box.input_value()!r}")
+
+              pick_station(0, "Toshkent")
+              pick_station(1, "QUMQURGON")
+
+              search_button = page.locator("button:has-text('Izlash'):visible").first
+              if search_button.count() == 0:
+                  raise RuntimeError("Izlash tugmasi topilmadi; qidiruv bajarilmadi")
+              search_button.click()
               page.wait_for_timeout(6000)
 
               status_list = []
               details = []
-
               for day in range(14, 32):
-                  d_str = f"2026-12-{day:02d}"
-                  clicked = click_date_item(page, day)
+                  clicked = None
+                  for attempt in range(19):
+                      clicked = click_date_item(page, day)
+                      if clicked:
+                          break
+                      if attempt == 18 or not click_next_date(page):
+                          break
 
                   if not clicked:
-                      arrows = page.locator("button:visible, span:visible, i:visible").filter(
-                          has_text=re.compile(r"^(>|›|»)$")
-                      )
-                      if arrows.count() > 0:
-                          try:
-                              arrows.last.click(timeout=2500)
-                              page.wait_for_timeout(1200)
-                              clicked = click_date_item(page, day)
-                          except Exception:
-                              pass
+                      text = page.locator("body").inner_text()
+                      date_diagnostics(page, day, text, clicked)
+                      raise RuntimeError(f"2026-12-{day:02d} sanasi UI kalendaridan topilmadi; eski kun natijasi ishlatilmaydi")
 
                   page.wait_for_timeout(3500)
-                  body_text = page.inner_text("body")
-                  matches = re.findall(
-                      r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s+(\d+)\b",
-                      body_text,
-                      re.IGNORECASE,
-                  )
-                  total_seats = sum(int(cnt) for _, cnt in matches)
+                  body_text = page.locator("body").inner_text()
+                  date_diagnostics(page, day, body_text, clicked)
+                  matches = parse_seats(body_text)
+                  if not matches and not NO_SEATS_RE.search(body_text):
+                      raise RuntimeError(
+                          f"2026-12-{day:02d}: vagon o'rinlari yoki 'joy qolmagan' belgisi topilmadi; 0 deb yuborilmadi"
+                      )
 
-                  print(f"{d_str}: {total_seats} ta joy")
-                  status_list.append(f"{d_str}:{total_seats}")
-                  if total_seats > 0:
-                      w_summary = ", ".join(f"{w}: {c}" for w, c in matches)
-                      details.append(f"{d_str} -> {w_summary}")
+                  total_seats = sum(count for _, count in matches)
+                  grouped = {}
+                  for category, count in matches:
+                      grouped[category] = grouped.get(category, 0) + count
+                  summary = ", ".join(f"{category}: {count}" for category, count in grouped.items())
+                  print(f"2026-12-{day:02d}: {total_seats} ta joy ({summary or 'joy qolmagan'})")
+                  status_list.append(f"2026-12-{day:02d}:{total_seats}")
+                  if matches:
+                      details.append(f"2026-12-{day:02d} -> {summary}")
 
-              if status_list and WEBHOOK:
-                  data = urllib.parse.quote("|".join(status_list))
-                  desc_raw = (
-                      "Toshkent -> Qumqo'rg'on chiptalari:\n"
-                      + ("\n".join(details) if details else "Bo'sh joy topilmadi")
-                      + "\nhttps://eticket.uzrailpass.uz/uz/pages/trains-page"
-                  )
-                  desc = urllib.parse.quote(desc_raw)
-                  url = f"{WEBHOOK}&data={data}&desc={desc}" if "?" in WEBHOOK else f"{WEBHOOK}?data={data}&desc={desc}"
-                  res = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
-                  print("Webhook javobi:", res)
-
+              description = (
+                  "Toshkent -> Qumqo'rg'on chiptalari:\n"
+                  + ("\n".join(details) if details else "Bo'sh joy topilmadi")
+                  + "\nhttps://eticket.uzrailpass.uz/uz/pages/trains-page"
+              )
+              query = urllib.parse.urlencode({"data": "|".join(status_list), "desc": description})
+              separator = "&" if "?" in WEBHOOK else "?"
+              request = urllib.request.Request(f"{WEBHOOK}{separator}{query}")
+              with urllib.request.urlopen(request, timeout=25) as response:
+                  print("Webhook javobi:", response.read().decode("utf-8", errors="replace"))
               browser.close()
           EOF
