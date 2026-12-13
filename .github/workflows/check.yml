@@ -33,11 +33,22 @@ jobs:
               context = browser.new_context(locale="uz-UZ")
               page = context.new_page()
 
-              # 1. Haqiqiy Chrome orqali saytni ochib token va cookie olish
-              page.goto("https://eticket.uzrailpass.uz/", wait_until="networkidle", timeout=60000)
-              page.wait_for_timeout(3000)
+              # Saytning o'zi yuborgan Authorization/XSRF headerlarni tutib olish
+              captured_headers = {}
+              def on_request(req):
+                  if "/api/" in req.url:
+                      for k, v in req.headers.items():
+                          if k.lower() in ("authorization", "x-xsrf-token", "x-csrf-token", "device-type", "lang"):
+                              captured_headers[k] = v
 
-              # 2. Brauzer ichidan API ga so'rov yuborish (barcha tokenlar avtomatik ketadi)
+              page.on("request", on_request)
+
+              # Saytni ochib, birinchi qidiruv sahifasiga o'tish (sayt o'zi token olib API chaqiradi)
+              today = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%d")
+              page.goto(f"https://eticket.uzrailpass.uz/uz/trains?stationFrom=2900000&stationTo=2900255&depDate={today}", wait_until="networkidle", timeout=60000)
+              page.wait_for_timeout(4000)
+              print("Tutib olingan headerlar:", list(captured_headers.keys()))
+
               for d in range(19):
                   date_str = (datetime.now(timezone.utc) + timedelta(hours=5, days=d)).strftime("%Y-%m-%d")
                   for fn, fc, tn, tc in routes:
@@ -48,22 +59,21 @@ jobs:
                           "detailNumPlaces": 1,
                           "showWithoutPlaces": 0
                       }
-                      res = page.evaluate("""async (payload) => {
-                          const xsrf = document.cookie.split('; ').find(r => r.startsWith('XSRF-TOKEN='))?.split('=')[1] || '';
+                      res = page.evaluate("""async ({payload, extraHeaders}) => {
                           const r = await fetch('https://eticket.uzrailpass.uz/api/v1/trains/availability', {
                               method: 'POST',
                               headers: {
                                   'Content-Type': 'application/json',
                                   'Accept': 'application/json',
-                                  'X-XSRF-TOKEN': decodeURIComponent(xsrf)
+                                  ...extraHeaders
                               },
                               body: JSON.stringify(payload)
                           });
                           return { status: r.status, text: await r.text() };
-                      }""", payload)
+                      }""", {"payload": payload, "extraHeaders": captured_headers})
 
                       if res["status"] != 200:
-                          print("Xato:", tn, date_str, res["status"], res["text"][:120])
+                          print("Xato:", tn, date_str, res["status"], res["text"][:100])
                           continue
 
                       data = json.loads(res["text"])
