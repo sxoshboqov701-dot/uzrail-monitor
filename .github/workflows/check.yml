@@ -24,31 +24,26 @@ jobs:
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
 
-          def select_station(page, index, query_text):
-              inp = page.locator("input:visible").nth(index)
-              inp.click()
-              inp.fill("")
-              page.wait_for_timeout(300)
-              inp.type(query_text, delay=80)
-              page.wait_for_timeout(1500)
-              # Ro'yxatdagi birinchi mos keluvchi elementni bosishga harakat qilish
-              option = page.locator("[role='option']:visible, li:visible, .ant-select-item-option:visible, div[class*='option']:visible").filter(has_text=re.compile(re.escape(query_text), re.IGNORECASE)).first
-              if option.count() > 0:
-                  option.click()
-              else:
-                  page.keyboard.press("ArrowDown")
-                  page.wait_for_timeout(300)
-                  page.keyboard.press("Enter")
-              page.wait_for_timeout(800)
-
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
               page = browser.new_page(viewport={"width": 1280, "height": 900})
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              select_station(page, 0, "Toshkent")
-              select_station(page, 1, "Qumqo")
+              # Stansiyalarni tanlash
+              inputs = page.locator("input:visible")
+              if inputs.count() >= 2:
+                  inputs.nth(0).click()
+                  inputs.nth(0).fill("Toshkent")
+                  page.wait_for_timeout(1200)
+                  page.keyboard.press("ArrowDown")
+                  page.keyboard.press("Enter")
+
+                  inputs.nth(1).click()
+                  inputs.nth(1).fill("QUMQURGON")
+                  page.wait_for_timeout(1200)
+                  page.keyboard.press("ArrowDown")
+                  page.keyboard.press("Enter")
 
               search_btn = page.locator("button:has-text('Izlash'):visible").first
               if search_btn.count() > 0:
@@ -62,7 +57,7 @@ jobs:
                   day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
                   if day_btn.count() > 0 and day_btn.is_visible():
                       day_btn.click()
-                      page.wait_for_timeout(2500)
+                      page.wait_for_timeout(3000)
                   else:
                       arrows = page.locator("button:visible, span:visible, i:visible").filter(has_text=re.compile(r'^(>|›|»)$'))
                       if arrows.count() > 0:
@@ -71,9 +66,10 @@ jobs:
                           day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
                           if day_btn.count() > 0 and day_btn.is_visible():
                               day_btn.click()
-                              page.wait_for_timeout(2500)
+                              page.wait_for_timeout(3000)
 
                   text = page.inner_text("body")
+                  # Barcha turdagi vagonlardagi bo'sh o'rinlarni sanash
                   seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
                   total_seats = sum(seats)
 
@@ -82,7 +78,7 @@ jobs:
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
-                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari (onlayn va kassa): https://eticket.uzrailpass.uz")
+                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari: https://eticket.uzrailpass.uz")
                   res = urllib.request.urlopen(f"{WEBHOOK}?data={data}&desc={desc}", timeout=20).read().decode()
                   print("Webhook javobi:", res)
 
