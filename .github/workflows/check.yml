@@ -31,9 +31,10 @@ jobs:
               r"umumiy|общий)(?!\w)",
               re.IGNORECASE,
           )
-          COUNT_RE = re.compile(r"^\s*(?:[:：=–—-]\s*)?(\d{1,4})(?!\d)(?:\s*(?:ta|мест(?:а|о)?))?\s*$", re.IGNORECASE)
+          COUNT_RE = re.compile(r"^\s*(?:[:：=–—-]\s*)?(\d{1,4})(?!\d)(?:\s*(?:ta|та|мест(?:а|о)?))?\s*$", re.IGNORECASE)
+          COUNT_AFTER_RE = re.compile(r"^\s*(?:[:：=–—-]\s*)?(\d{1,4})(?!\d)", re.IGNORECASE)
           NO_SEATS_RE = re.compile(
-              r"joylar\s+qolmagan|bo['’`]?sh\s+joy\s+yo['’`]?q|мест\s+нет|нет\s+мест|"
+              r"joylar\s+(?:qolmagan|yo['’`]?q)|bo['’`]?sh\s+joy(?:lar)?\s+(?:mavjud\s+emas|yo['’`]?q)|мест\s+нет|нет\s+мест|"
               r"свободных\s+мест\s+нет|no\s+seats|sold\s+out|рейсов\s+не\s+найдено",
               re.IGNORECASE,
           )
@@ -58,7 +59,7 @@ jobs:
               for line_index, line in enumerate(lines):
                   for match in CATEGORY_RE.finditer(line):
                       tail = line[match.end():]
-                      count_match = COUNT_RE.match(tail)
+                      count_match = COUNT_AFTER_RE.match(tail)
                       if not count_match:
                           prefix = line[:match.start()]
                           count_match = re.search(r"(\d{1,4})\s*(?:ta|мест(?:а|о)?)?\s*$", prefix, re.IGNORECASE)
@@ -74,16 +75,18 @@ jobs:
               return found
 
           def click_next_date(page):
-              controls = page.locator("button:visible, [role='button']:visible, a:visible")
+              controls = page.locator("button:visible, [role='button']:visible, a:visible, span:visible, i:visible")
               metadata = controls.evaluate_all("""els => els.map(el => ({
                   text: (el.innerText || el.textContent || '').trim(),
                   aria: el.getAttribute('aria-label') || '',
                   title: el.getAttribute('title') || ''
               }))""")
-              next_re = re.compile(r"^(?:>|›|»|→|next|следующ\w*|keyingi)$", re.IGNORECASE)
+              arrow_re = re.compile(r"^(?:>|›|»|→)$")
+              next_re = re.compile(r"\b(?:next|следующ\w*|keyingi|oldinga)\b", re.IGNORECASE)
               for index, item in enumerate(metadata):
-                  label = " ".join((item["text"], item["aria"], item["title"])).strip()
-                  if next_re.search(label):
+                  text = item["text"].strip()
+                  labels = " ".join((item["aria"], item["title"]))
+                  if arrow_re.fullmatch(text) or next_re.search(labels):
                       controls.nth(index).click(timeout=2500)
                       page.wait_for_timeout(700)
                       return True
@@ -206,7 +209,8 @@ jobs:
                       grouped[category] = grouped.get(category, 0) + count
                   summary = ", ".join(f"{category}: {count}" for category, count in grouped.items())
                   print(f"2026-12-{day:02d}: {total_seats} ta joy ({summary or 'joy qolmagan'})")
-                  status_list.append(f"2026-12-{day:02d}:{total_seats}")
+                  state = ",".join(f"{category}={count}" for category, count in sorted(grouped.items())) or "0"
+                  status_list.append(f"2026-12-{day:02d}:{total_seats}[{state}]")
                   if matches:
                       details.append(f"2026-12-{day:02d} -> {summary}")
 
