@@ -30,7 +30,6 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              # Stansiyalarni tanlash
               inputs = page.locator("input:visible")
               if inputs.count() >= 2:
                   inputs.nth(0).click()
@@ -69,7 +68,6 @@ jobs:
                               page.wait_for_timeout(3000)
 
                   text = page.inner_text("body")
-                  # Barcha turdagi vagonlardagi bo'sh o'rinlarni sanash
                   seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
                   total_seats = sum(seats)
 
