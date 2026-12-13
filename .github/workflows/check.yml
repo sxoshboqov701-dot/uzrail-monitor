@@ -23,29 +23,46 @@ jobs:
           from playwright.sync_api import sync_playwright
 
           DATES = [f"2026-12-{day:02d}" for day in range(14, 32)]
-          WEBHOOK = os.environ.get("WEBHOOK", "").strip()
+          WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page()
+              page = browser.new_page(viewport={"width": 1280, "height": 800})
+              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
+              page.wait_for_timeout(4000)
+
+              # Toshkent va Qumqo'rg'on maydonlarini to'ldirish
+              page.locator("input[placeholder*='Qayerdan'], input[placeholder*='Откуда']").first.fill("Toshkent")
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
+
+              page.locator("input[placeholder*='Qayerga'], input[placeholder*='Куда']").first.fill("QUMQURGON")
+              page.wait_for_timeout(1200)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
+
               status_list = []
-
               for d in DATES:
-                  url = f"https://eticket.uzrailpass.uz/uz/pages/trains-page?from=2900000&to=2900830&date={d}"
-                  page.goto(url, timeout=60000)
-                  page.wait_for_timeout(3500)
-                  text = page.inner_text("body")
+                  date_input = page.locator("input[type='date'], input[placeholder*='Sana'], input[placeholder*='Дата']").first
+                  date_input.fill(d)
+                  page.keyboard.press("Enter")
+                  page.locator("button:has-text('Izlash')").first.click()
+                  page.wait_for_timeout(3000)
 
-                  # Sahifadagi bo'sh o'rinlar sonini sanash (masalan: "Platskart 12" yoki "Kupe 4")
-                  seats = [int(x) for x in re.findall(r'(?:Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', text, re.IGNORECASE)]
+                  text = page.inner_text("body")
+                  # "Faqat kassada sotiladi" bloklarini olib tashlab, faqat onlayn olinadigan joylarni sanash
+                  online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
+                  clean_text = " ".join(online_blocks)
+                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
                   total_seats = sum(seats)
 
-                  print(f"{d}: {total_seats} ta joy")
+                  print(f"{d}: {total_seats} ta onlayn joy")
                   status_list.append(f"{d}:{total_seats}")
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
-                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptalari holati: https://eticket.uzrailpass.uz")
+                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on onlayn chiptalari: https://eticket.uzrailpass.uz")
                   res = urllib.request.urlopen(f"{WEBHOOK}?data={data}&desc={desc}", timeout=20).read().decode()
                   print("Webhook javobi:", res)
 
