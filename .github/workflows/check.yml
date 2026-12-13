@@ -23,8 +23,6 @@ jobs:
           from playwright.sync_api import sync_playwright
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
-          MONTHS = {"yan": "01", "fev": "02", "mar": "03", "apr": "04", "may": "05", "iyn": "06",
-                    "iyl": "07", "avg": "08", "sen": "09", "okt": "10", "noy": "11", "dek": "12"}
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
@@ -32,7 +30,7 @@ jobs:
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
               page.wait_for_timeout(4000)
 
-              # Toshkent -> QUMQURGON qidirish
+              # Toshkent -> QUMQURGON kiritish
               inputs = page.locator("input:visible")
               inputs.nth(0).fill("Toshkent")
               page.wait_for_timeout(1200)
@@ -48,43 +46,34 @@ jobs:
               page.wait_for_timeout(3000)
 
               status_list = []
-              seen = set()
 
-              # Ekrandagi "Dush 14 dek", "Sesh 15 dek" ... tugmalarini ketma-ket bosib tekshirish
-              for _ in range(20):
-                  chips = page.locator("text=/\\d{1,2}\\s+dek/i")
-                  count = chips.count()
-                  for i in range(count):
-                      label = chips.nth(i).inner_text().strip()
-                      m = re.search(r'(\d{1,2})\s+([a-zA-Z]+)', label)
-                      if not m:
-                          continue
-                      day = int(m.group(1))
-                      mon = MONTHS.get(m.group(2).lower()[:3], "12")
-                      d_str = f"2026-{mon}-{day:02d}"
-                      if d_str in seen or day < 14:
-                          continue
-                      seen.add(d_str)
-
-                      chips.nth(i).click()
-                      page.wait_for_timeout(2200)
-
-                      text = page.inner_text("body")
-                      online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
-                      clean_text = " ".join(online_blocks)
-                      seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
-                      total_seats = sum(seats)
-
-                      print(f"{d_str}: {total_seats} ta onlayn joy")
-                      status_list.append(f"{d_str}:{total_seats}")
-
-                  # Keyingi sanalar lentasini o'ngga surish
-                  next_btn = page.locator("button:has-text('>'), [class*='next'], [class*='right']").last
-                  if next_btn.is_visible():
-                      next_btn.click()
-                      page.wait_for_timeout(1000)
+              # 14-dekabrdan 31-dekabrgacha har bir kunni ketma-ket tekshirish
+              for day in range(14, 32):
+                  d_str = f"2026-12-{day:02d}"
+                  # Ekrandagi "14 dek", "15 dek" ... tugmasini aniq raqam bo'yicha topish
+                  day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
+                  if day_btn.count() > 0 and day_btn.is_visible():
+                      day_btn.click()
+                      page.wait_for_timeout(2000)
                   else:
-                      break
+                      # Agar ko'rinmay turgan bo'lsa, o'ngga suruvchi strelkani bosish
+                      arrows = page.locator("button:visible, span:visible, i:visible").filter(has_text=re.compile(r'^(>|›|»)$'))
+                      if arrows.count() > 0:
+                          arrows.last.click()
+                          page.wait_for_timeout(1000)
+                          day_btn = page.locator(f"text=/\\b{day}\\s+dek/i").first
+                          if day_btn.count() > 0 and day_btn.is_visible():
+                              day_btn.click()
+                              page.wait_for_timeout(2000)
+
+                  text = page.inner_text("body")
+                  online_blocks = [b for b in text.split("QUMQURGON") if "Faqat kassada sotiladi" not in b]
+                  clean_text = " ".join(online_blocks)
+                  seats = [int(x) for x in re.findall(r'(?:Plaskartli|Platskart|Kupe|Lyuks|SV|O\'rindiqli|Umumiy)\s+(\d+)', clean_text, re.IGNORECASE)]
+                  total_seats = sum(seats)
+
+                  print(f"{d_str}: {total_seats} ta onlayn joy")
+                  status_list.append(f"{d_str}:{total_seats}")
 
               if status_list and WEBHOOK:
                   data = urllib.parse.quote("|".join(status_list))
