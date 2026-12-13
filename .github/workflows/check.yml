@@ -9,57 +9,62 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install chromium
+
       - name: Check tickets and notify Calendar
         env:
-          UZRAIL_TOKEN: ${{ secrets.UZRAIL_TOKEN }}
-          CALENDAR_WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
+          WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
           python3 - << 'EOF'
-          import os, json, urllib.request, urllib.error
+          import os, urllib.request, urllib.parse
+          from playwright.sync_api import sync_playwright
 
-          token = os.environ.get("UZRAIL_TOKEN", "").strip()
-          webhook = os.environ.get("CALENDAR_WEBHOOK", "").strip()
+          DATES = ["2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30"]
+          WEBHOOK = os.environ.get("WEBHOOK", "").strip()
 
-          if not token:
-              raise RuntimeError("UZRAIL_TOKEN secret is empty!")
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page()
+              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
+              page.wait_for_timeout(4000)
 
-          dates = ["2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30"]
-          found = []
+              inputs = page.locator("input")
+              inputs.nth(0).fill("Toshkent")
+              page.wait_for_timeout(1500)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
 
-          for dt in dates:
-              url = "https://eticket.uzrailpass.uz/api/v1/trains/availability"
-              payload = json.dumps({
-                  "direction": [{"depDate": dt, "fullday": True, "type": "Forward"}],
-                  "stationFrom": "2900000",
-                  "stationTo": "2900930",
-                  "detailNumPlaces": 1,
-                  "showWithoutPlaces": 0
-              }).encode("utf-8")
+              inputs.nth(1).fill("QUMQURGON")
+              page.wait_for_timeout(1500)
+              page.keyboard.press("ArrowDown")
+              page.keyboard.press("Enter")
 
-              req = urllib.request.Request(url, data=payload, method="POST")
-              req.add_header("Content-Type", "application/json")
-              req.add_header("Accept", "application/json")
-              req.add_header("Authorization", f"Bearer {token}")
-              req.add_header("User-Agent", "Mozilla/5.0")
+              found = []
+              for d in DATES:
+                  inputs.nth(2).fill(d)
+                  page.keyboard.press("Enter")
+                  page.locator("button:has-text('Izlash')").click()
+                  page.wait_for_timeout(4000)
+                  text = page.inner_text("body")
+                  if "Joylar qolmagan" in text and "so'm" not in text:
+                      print(f"{d}: joy yo'q")
+                  elif "082" in text or "080" in text or "129" in text:
+                      if text.count("Joylar qolmagan") < text.count("QUMQURGON"):
+                          print(f"{d}: BO'SH JOY BOR!")
+                          found.append(d)
+                      else:
+                          print(f"{d}: joy yo'q")
+                  else:
+                      print(f"{d}: poyezdlar hali ochilmagan")
 
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      data = json.loads(resp.read().decode("utf-8"))
-                      trains = data.get("express", {}).get("direction", [{}])[0].get("trains", [{}])[0].get("train", [])
-                      for t in trains:
-                          places = t.get("places", {}).get("cars", [])
-                          if places:
-                              found.append(f"{dt}: Poyezd {t.get('number')} ({len(places)} turdagi vagon bor)")
-                      print(f"{dt}: tekshirildi, topildi: {len(trains)} poyezd")
-              except urllib.error.HTTPError as e:
-                  print(f"{dt}: HTTP {e.code} - {e.read().decode('utf-8', 'ignore')[:200]}")
-                  raise
-              except Exception as e:
-                  print(f"{dt}: Xato - {e}")
-                  raise
+              if found and WEBHOOK:
+                  title = urllib.parse.quote(f"🚂 UZRAIL JOY CHIQDI: {', '.join(found)}")
+                  desc = urllib.parse.quote("Toshkent -> Qumqo'rg'on chiptasi ochildi! Tezda kirib oling: https://eticket.uzrailpass.uz")
+                  urllib.request.urlopen(f"{WEBHOOK}?title={title}&desc={desc}", timeout=15)
+                  print("Calendar bildirishnomasi yuborildi!")
 
-          if found and webhook:
-              msg = urllib.parse.urlencode({"title": "🚂 UzRail Chipta Chiqdi!", "desc": "\n".join(found)})
-              urllib.request.urlopen(f"{webhook}?{msg}", timeout=15)
-              print("Calendar xabari yuborildi!")
+              browser.close()
           EOF
