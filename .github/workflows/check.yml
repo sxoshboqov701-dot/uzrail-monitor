@@ -12,199 +12,464 @@ jobs:
       - name: Install Playwright
         run: |
           pip install playwright
-          playwright install chromium
+          playwright install chromium --with-deps
 
       - name: Check tickets and notify Calendar
         env:
           WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
+          mkdir -p debug_artifacts
           python3 - << 'EOF'
+          import json
           import os
           import re
           import urllib.parse
           import urllib.request
-          from datetime import datetime, timezone, timedelta
+          from datetime import date, datetime, timedelta, timezone
           from playwright.sync_api import sync_playwright
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
-          tz_tashkent = timezone(timedelta(hours=5))
-          today = datetime.now(tz_tashkent).date()
+          TZ_TASHKENT = timezone(timedelta(hours=5))
+          TODAY = datetime.now(TZ_TASHKENT).date()
 
-          def select_station(page, idx, query_text, match_regex):
-              box = page.locator("input:visible").nth(idx)
+          START_DATE = date(2026, 12, 14)
+          END_DATE = date(2026, 12, 31)
+
+          WAGON_RE = re.compile(
+              r"(plaskart|platskart|плацкарт|kupe|купе|lyuks|люкс|\bsv\b|\bсв\b|"
+              r"o['’]?rindiq|сидяч|umumiy|общ|vip|biznes|ekonom)",
+              re.IGNORECASE,
+          )
+          SEAT_DOM_RE = re.compile(
+              r"\b(Plaskartli|Platskart|Плацкарт|Kupe|Купе|Lyuks|Люкс|SV|СВ|"
+              r"O['’]rindiqli|Сидячий|Umumiy|Общий)\s*[:\-–]?\s*(\d{1,4})\b",
+              re.IGNORECASE,
+          )
+
+          def get_target_dates():
+              days = []
+              cur = max(START_DATE, TODAY)
+              while cur <= END_DATE:
+                  days.append(cur)
+                  cur += timedelta(days=1)
+              return days
+
+          def select_station(page, input_idx, query_text, match_regex):
+              inputs = page.locator("input:visible")
+              box = inputs.nth(input_idx)
               box.click()
-              page.wait_for_timeout(300)
+              page.wait_for_timeout(250)
               page.keyboard.press("Control+A")
               page.keyboard.press("Backspace")
-              box.type(query_text, delay=120)
-              page.wait_for_timeout(1600)
+              box.type(query_text, delay=90)
+              page.wait_for_timeout(1800)
 
-              item = page.locator(f"li:visible, div[role='option']:visible, a:visible, span:visible").filter(
-                  has_text=re.compile(match_regex, re.IGNORECASE)
-              ).last
-              if item.count() > 0:
-                  try:
-                      item.scroll_into_view_if_needed(timeout=1500)
-                      item.click(timeout=2000)
-                      page.wait_for_timeout(700)
-                      return True
-                  except Exception:
-                      pass
+              inp_rect = box.bounding_box()
+              pattern = re.compile(match_regex, re.IGNORECASE)
 
-              page.keyboard.press("ArrowDown")
-              page.wait_for_timeout(250)
-              page.keyboard.press("Enter")
-              page.wait_for_timeout(700)
-              return False
+              # Faqat input ostida ochilgan dropdown elementlarini qidirish
+              selectors = (
+                  "li:visible, [role='option']:visible, .mat-option:visible, "
+                  ".ng-option:visible, [class*='dropdown'] div:visible, "
+                  "[class*='autocomplete'] div:visible, [class*='suggest'] div:visible"
+              )
+              candidates = page.locator(selectors)
+              best_match = None
+              first_below = None
 
-          def pick_departure_date(page, day):
-              date_trigger = page.locator("button:visible, input:visible, div:visible, span:visible").filter(
-                  has_text=re.compile(r"(Dekabr|Jo'nash sanasini belgilang)", re.IGNORECASE)
-              ).first
-              if date_trigger.count() > 0:
-                  try:
-                      date_trigger.click(timeout=1500)
-                      page.wait_for_timeout(600)
-                  except Exception:
-                      pass
-
-              day_el = page.locator("button:visible, td:visible, div:visible, span:visible").filter(
-                  has_text=re.compile(rf"^\s*{day}\s*(Dekabr|dek)?\s*$", re.IGNORECASE)
-              ).first
-              if day_el.count() > 0:
-                  try:
-                      day_el.click(timeout=1500)
-                      page.wait_for_timeout(600)
-                      return True
-                  except Exception:
-                      pass
-              return False
-
-          def click_date_item(page, day):
-              candidates = page.locator("button:visible, a:visible, div:visible, span:visible, li:visible")
-              n = candidates.count()
-              for i in range(n):
+              for i in range(min(candidates.count(), 60)):
                   el = candidates.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=250) or "").strip()
+                      rect = el.bounding_box()
+                      if not rect or rect["height"] < 14 or rect["width"] < 40:
+                          continue
+                      if inp_rect:
+                          below = rect["y"] >= inp_rect["y"] + inp_rect["height"] - 6
+                          near_y = rect["y"] <= inp_rect["y"] + 460
+                          near_x = abs(rect["x"] - inp_rect["x"]) <= 260
+                          if not (below and near_y and near_x):
+                              continue
+                      txt = re.sub(r"\s+", " ", (el.inner_text(timeout=250) or "")).strip()
+                      if not txt or len(txt) > 80:
+                          continue
+                      if first_below is None:
+                          first_below = (el, txt)
+                      if pattern.search(txt):
+                          best_match = (el, txt)
+                          break
                   except Exception:
                       continue
-                  clean_txt = re.sub(r"\s+", " ", txt)
-                  if (
-                      0 < len(clean_txt) <= 24
-                      and "izlash" not in clean_txt.lower()
-                      and re.search(rf"(^|\s){day}($|\s)", clean_txt)
-                      and re.search(r"dek", clean_txt, re.IGNORECASE)
-                  ):
-                      box = el.bounding_box()
-                      if box and box["width"] >= 18 and box["height"] >= 18:
-                          try:
-                              el.scroll_into_view_if_needed(timeout=1500)
-                              el.click(timeout=2000)
-                              return clean_txt
-                          except Exception:
-                              pass
+
+              chosen = best_match or first_below
+              if chosen:
+                  el, txt = chosen
+                  try:
+                      el.click(timeout=2000)
+                      page.wait_for_timeout(600)
+                      print(f"STANSIYA[{input_idx}] tanlandi (dropdown): {txt} | value={box.input_value()}")
+                      return True
+                  except Exception:
+                      pass
+
+              # Zaxira: klaviatura orqali tanlash
+              page.keyboard.press("ArrowDown")
+              page.wait_for_timeout(200)
+              page.keyboard.press("Enter")
+              page.wait_for_timeout(600)
+              print(f"STANSIYA[{input_idx}] tanlandi (keyboard): value={box.input_value()}")
+              return bool(box.input_value().strip())
+
+          def find_date_input(page):
+              # 1. Placeholder/name/aria-label bo'yicha aniq sana inputini topish
+              inputs = page.locator("input:visible")
+              count = inputs.count()
+              for i in range(count):
+                  el = inputs.nth(i)
+                  meta = " ".join(
+                      (el.get_attribute(attr) or "")
+                      for attr in ("placeholder", "name", "id", "aria-label", "formcontrolname", "type")
+                  ).lower()
+                  if any(k in meta for k in ("sana", "date", "kun", "dd.", "yyyy")):
+                      return el
+              # 2. Odatda 3-chi ko'rinadigan input sana maydoni bo'ladi
+              if count >= 3:
+                  return inputs.nth(2)
               return None
 
-          def click_next_arrow(page):
-              arrows = page.locator("button:visible, a:visible, span:visible, i:visible")
-              n = arrows.count()
-              for i in range(n - 1, -1, -1):
-                  el = arrows.nth(i)
+          def select_date_ui(page, target_dt):
+              day_str = str(target_dt.day)
+              date_inp = find_date_input(page)
+              if date_inp is None:
+                  print("XATO: Sana input maydoni topilmadi")
+                  return False
+
+              date_inp.click(force=True)
+              page.wait_for_timeout(700)
+
+              # Kalendar konteyneridan faqat aktiv (disabled bo'lmagan) kun katagini topish
+              cal_selectors = (
+                  ".cdk-overlay-pane button:visible, .cdk-overlay-pane td:visible, "
+                  ".cdk-overlay-pane div:visible, [class*='calendar'] button:visible, "
+                  "[class*='calendar'] td:visible, [class*='calendar'] span:visible, "
+                  "[class*='datepicker'] button:visible, [class*='datepicker'] td:visible, "
+                  "[class*='picker'] button:visible, [class*='picker'] td:visible, "
+                  "table td:visible"
+              )
+              cells = page.locator(cal_selectors)
+              day_re = re.compile(rf"^\s*{day_str}\s*$")
+              bad_cls = ("disabled", "outside", "other-month", "muted", "past", "old", "prev", "next")
+
+              for i in range(min(cells.count(), 150)):
+                  el = cells.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=250) or "").strip()
+                      txt = (el.inner_text(timeout=150) or "").strip()
+                      if not day_re.match(txt):
+                          continue
+                      if el.get_attribute("disabled") is not None:
+                          continue
+                      if (el.get_attribute("aria-disabled") or "").lower() == "true":
+                          continue
+                      cls = (el.get_attribute("class") or "").lower()
+                      if any(b in cls for b in bad_cls):
+                          continue
+                      rect = el.bounding_box()
+                      if not rect or rect["width"] < 16 or rect["height"] < 16:
+                          continue
+                      el.click(timeout=1500)
+                      page.wait_for_timeout(600)
+                      print(f"SANA tanlandi (kalendar): {target_dt.isoformat()} | input={date_inp.input_value()}")
+                      return True
                   except Exception:
                       continue
-                  if txt in {">", "›", "»", "→"}:
-                      box = el.bounding_box()
-                      if box and box["width"] >= 12 and box["height"] >= 12:
-                          try:
-                              el.click(timeout=1500)
-                              return True
-                          except Exception:
-                              pass
-              return False
 
-          def parse_seats(body_text):
+              # Zaxira: to'g'ridan-to'g'ri DD.MM.YYYY yozish
+              formatted = target_dt.strftime("%d.%m.%Y")
+              try:
+                  date_inp.click(force=True)
+                  page.keyboard.press("Control+A")
+                  page.keyboard.press("Backspace")
+                  date_inp.type(formatted, delay=60)
+                  page.keyboard.press("Enter")
+                  page.keyboard.press("Tab")
+                  page.wait_for_timeout(600)
+                  print(f"SANA kiritildi (text): {formatted} | input={date_inp.input_value()}")
+                  return bool(date_inp.input_value().strip())
+              except Exception:
+                  return False
+
+          def parse_seats_from_json(data, in_cars_branch=False):
+              results = []
+              if isinstance(data, list):
+                  for item in data:
+                      results.extend(parse_seats_from_json(item, in_cars_branch))
+                  return results
+
+              if not isinstance(data, dict):
+                  return results
+
+              # Avval ichki vagonlar ro'yxatini tekshirish (umumiy yig'indini ikki marta sanamaslik uchun)
+              car_list_keys = ("cars", "car", "wagons", "tariffs", "carTypes", "car_types", "places")
+              child_found = []
+              for k in car_list_keys:
+                  v = data.get(k)
+                  if isinstance(v, (list, dict)):
+                      child_found.extend(parse_seats_from_json(v, in_cars_branch=True))
+              if child_found:
+                  return child_found
+
+              # Joriy obyekt vagon turi va bo'sh joy soniga egami?
+              seat_val = None
+              for sk in ("freeSeats", "free_seats", "freePlaces", "free_places", "seatsCount", "placesCount", "seats", "count"):
+                  v = data.get(sk)
+                  if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                      seat_val = v
+                      break
+                  if isinstance(v, str) and v.isdigit():
+                      seat_val = int(v)
+                      break
+
+              w_type = None
+              for tk in ("type", "carType", "car_type", "typeName", "name", "title", "classService"):
+                  v = data.get(tk)
+                  if isinstance(v, str) and v.strip():
+                      w_type = v.strip()
+                      break
+
+              if seat_val is not None and w_type and seat_val > 0:
+                  if in_cars_branch or WAGON_RE.search(w_type):
+                      return [(w_type, seat_val)]
+
+              # Aks holda qolgan maydonlarni rekursiv tekshirish
+              for k, v in data.items():
+                  if k not in car_list_keys and isinstance(v, (list, dict)):
+                      results.extend(parse_seats_from_json(v, in_cars_branch=in_cars_branch))
+              return results
+
+          def parse_seats_from_dom(body_text):
               found = []
-              wagon_re = re.compile(
-                  r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s*[:\-]?\s*(\d{1,4})\b",
-                  re.IGNORECASE,
-              )
-              for m in wagon_re.finditer(body_text):
-                  w_name = m.group(1)
+              for m in SEAT_DOM_RE.finditer(body_text):
                   cnt = int(m.group(2))
                   if cnt > 0:
-                      found.append((w_name, cnt))
+                      found.append((m.group(1), cnt))
               return found
+
+          def merge_wagons(pairs):
+              agg = {}
+              for name, cnt in pairs:
+                  key = name.strip()
+                  agg[key] = agg.get(key, 0) + cnt
+              return list(agg.items())
+
+          def detect_date_in_text(text, dt_obj):
+              for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y.%m.%d"):
+                  s = dt_obj.strftime(fmt)
+                  if s in text:
+                      return fmt, s
+              return None, None
+
+          def replay_api_for_date(page, template, target_dt):
+              old_s = template["date_str"]
+              new_s = target_dt.strftime(template["date_fmt"])
+              new_url = template["url"].replace(old_s, new_s)
+              new_body = template["post_data"].replace(old_s, new_s) if template["post_data"] else None
+
+              safe_headers = {}
+              allowed = {
+                  "content-type", "accept", "accept-language",
+                  "x-xsrf-token", "x-csrf-token", "authorization", "x-requested-with"
+              }
+              for k, v in template["headers"].items():
+                  if k.lower() in allowed:
+                      safe_headers[k] = v
+
+              res = page.evaluate(
+                  """async ({ url, method, headers, body }) => {
+                      const opts = { method, headers, credentials: "include" };
+                      if (body && method !== "GET" && method !== "HEAD") {
+                          opts.body = body;
+                      }
+                      const r = await fetch(url, opts);
+                      const text = await r.text();
+                      return { status: r.status, text };
+                  }""",
+                  {
+                      "url": new_url,
+                      "method": template["method"],
+                      "headers": safe_headers,
+                      "body": new_body,
+                  },
+              )
+              return res
+
+          target_dates = get_target_dates()
+          if not target_dates:
+              print("Tekshirish uchun kelajakdagi sanalar qolmadi.")
+              raise SystemExit(0)
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
-              page = browser.new_page(viewport={"width": 1366, "height": 900})
-              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
+              context = browser.new_context(
+                  viewport={"width": 1366, "height": 900},
+                  user_agent=(
+                      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                  ),
+              )
+              page = context.new_page()
+
+              captured_api = []
+              def on_response(resp):
+                  try:
+                      ct = resp.headers.get("content-type", "").lower()
+                      url_l = resp.url.lower()
+                      if "json" not in ct:
+                          return
+                      if not any(k in url_l for k in ("train", "route", "schedule", "list", "search")):
+                          return
+                      req = resp.request
+                      captured_api.append({
+                          "url": resp.url,
+                          "status": resp.status,
+                          "method": req.method,
+                          "headers": req.headers,
+                          "post_data": req.post_data or "",
+                          "body": resp.text(),
+                      })
+                  except Exception:
+                      pass
+
+              page.on("response", on_response)
+
+              page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", wait_until="domcontentloaded", timeout=60000)
               page.wait_for_timeout(4500)
 
-              for label in ["Qabul qilaman", "Accept"]:
+              # Cookie/banner tugmasini yopish
+              for label in ("Qabul qilaman", "Accept", "Roziman"):
                   btn = page.locator(f"button:has-text('{label}'):visible").first
                   if btn.count() > 0:
                       try:
                           btn.click(timeout=1200)
-                          page.wait_for_timeout(250)
+                          page.wait_for_timeout(300)
                           break
                       except Exception:
                           pass
 
-              if page.locator("input:visible").count() >= 2:
-                  select_station(page, 0, "Toshkent", r"^Toshkent$")
-                  select_station(page, 1, "QUMQURGON", r"(QUMQURGON|Qumqo)")
-                  pick_departure_date(page, 15)
+              first_dt = target_dates[0]
+              select_station(page, 0, "Toshkent", r"^Toshkent\b")
+              select_station(page, 1, "Qumq", r"qumq")
+              select_date_ui(page, first_dt)
 
-                  search_btn = page.locator("button:has-text('Izlash'):visible").first
-                  if search_btn.count() > 0:
-                      search_btn.click()
-                  page.wait_for_timeout(6500)
+              captured_api.clear()
+              search_btn = page.locator("button:has-text('Izlash'):visible, button[type='submit']:visible").first
+              if search_btn.count() > 0:
+                  search_btn.click()
+              page.wait_for_timeout(6000)
+
+              # Diagnostika saqlash
+              page.screenshot(path="debug_artifacts/first_search.png", full_page=True)
+              first_body = page.inner_text("body")
+              has_date_err = "Jo'nash sanasini belgilang" in first_body
+              print(f"FIRST_SEARCH_URL: {page.url}")
+              print(f"DATE_ERROR_PRESENT: {has_date_err}")
+              print(f"CAPTURED_API_COUNT: {len(captured_api)}")
+
+              with open("debug_artifacts/captured_api.json", "w", encoding="utf-8") as f:
+                  json.dump(
+                      [
+                          {
+                              "url": c["url"],
+                              "status": c["status"],
+                              "method": c["method"],
+                              "post_data": c["post_data"][:500],
+                              "body_preview": c["body"][:800],
+                          }
+                          for c in captured_api
+                      ],
+                      f,
+                      ensure_ascii=False,
+                      indent=2,
+                  )
+
+              # Qayta yuborish (replay) uchun mos API shablonini aniqlash
+              api_template = None
+              first_json_seats = []
+              for c in reversed(captured_api):
+                  combined = f"{c['url']} {c['post_data']}"
+                  fmt, d_str = detect_date_in_text(combined, first_dt)
+                  if fmt:
+                      api_template = {**c, "date_fmt": fmt, "date_str": d_str}
+                      try:
+                          first_json_seats = merge_wagons(parse_seats_from_json(json.loads(c["body"])))
+                      except Exception:
+                          pass
+                      print(f"API_TEMPLATE_LOCKED: {c['method']} {c['url']} (fmt={fmt})")
+                      break
 
               status_list = []
               details = []
 
-              for day in range(14, 32):
-                  target_date = datetime(2026, 12, day).date()
-                  d_str = target_date.isoformat()
+              for idx, dt_obj in enumerate(target_dates):
+                  d_iso = dt_obj.isoformat()
+                  matches = []
 
-                  if target_date < today:
-                      print(f"--- {d_str}: o'tgan sana, o'tkazib yuborildi ---")
-                      continue
+                  if idx == 0:
+                      matches = first_json_seats or merge_wagons(parse_seats_from_dom(first_body))
+                  elif api_template:
+                      # Tez va aniq usul: to'g'ridan-to'g'ri API replay
+                      try:
+                          res = replay_api_for_date(page, api_template, dt_obj)
+                          if res["status"] == 200:
+                              matches = merge_wagons(parse_seats_from_json(json.loads(res["text"])))
+                          else:
+                              print(f"{d_iso}: API status={res['status']}")
+                      except Exception as exc:
+                          print(f"{d_iso}: API replay xatosi: {exc}")
+                      page.wait_for_timeout(350)
+                  else:
+                      # Zaxira usul: UI orqali sana tanlab qidirish
+                      captured_api.clear()
+                      if select_date_ui(page, dt_obj):
+                          if search_btn.count() > 0:
+                              search_btn.click()
+                          page.wait_for_timeout(4000)
+                          for c in reversed(captured_api):
+                              try:
+                                  parsed = parse_seats_from_json(json.loads(c["body"]))
+                                  if parsed:
+                                      matches = merge_wagons(parsed)
+                                      break
+                              except Exception:
+                                  pass
+                          if not matches:
+                              matches = merge_wagons(parse_seats_from_dom(page.inner_text("body")))
 
-                  clicked_txt = click_date_item(page, day)
-                  if not clicked_txt:
-                      for _ in range(5):
-                          if click_next_arrow(page):
-                              page.wait_for_timeout(900)
-                              clicked_txt = click_date_item(page, day)
-                              if clicked_txt:
-                                  break
-
-                  page.wait_for_timeout(3000)
-                  body_text = page.inner_text("body")
-                  matches = parse_seats(body_text)
                   total_seats = sum(cnt for _, cnt in matches)
-                  print(f"{d_str}: {total_seats} ta joy | {matches}")
-                  status_list.append(f"{d_str}:{total_seats}")
+                  print(f"{d_iso}: {total_seats} ta joy | {matches}")
+                  status_list.append(f"{d_iso}:{total_seats}")
                   if total_seats > 0:
                       w_summary = ", ".join(f"{w}: {c}" for w, c in matches)
-                      details.append(f"{d_str} -> {w_summary}")
+                      details.append(f"{d_iso} -> {w_summary}")
 
               if status_list and WEBHOOK:
-                  data = urllib.parse.quote("|".join(status_list))
+                  data_q = urllib.parse.quote("|".join(status_list))
                   desc_raw = (
                       "Toshkent -> Qumqo'rg'on chiptalari:\n"
                       + ("\n".join(details) if details else "Bo'sh joy topilmadi")
                       + "\nhttps://eticket.uzrailpass.uz/uz/pages/trains-page"
                   )
-                  desc = urllib.parse.quote(desc_raw)
-                  url = f"{WEBHOOK}&data={data}&desc={desc}" if "?" in WEBHOOK else f"{WEBHOOK}?data={data}&desc={desc}"
-                  res = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
-                  print("Webhook javobi:", res)
+                  desc_q = urllib.parse.quote(desc_raw)
+                  sep = "&" if "?" in WEBHOOK else "?"
+                  url = f"{WEBHOOK}{sep}data={data_q}&desc={desc_q}"
+                  res_txt = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
+                  print("Webhook javobi:", res_txt[:300])
 
               browser.close()
           EOF
+
+      - name: Upload debug artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uzrail-debug-${{ github.run_number }}
+          path: debug_artifacts/
+          retention-days: 3
