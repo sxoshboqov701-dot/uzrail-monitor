@@ -35,17 +35,11 @@ jobs:
               box.click()
               page.keyboard.press("Control+A")
               page.keyboard.press("Backspace")
-              box.type(name, delay=120)
+              box.type(name, delay=130)
               page.wait_for_timeout(1500)
-              opt = page.locator("[role='option']:visible, li:visible").filter(
-                  has_text=re.compile(re.escape(name), re.IGNORECASE)
-              ).first
-              if opt.count() > 0:
-                  opt.click()
-              else:
-                  page.keyboard.press("ArrowDown")
-                  page.wait_for_timeout(300)
-                  page.keyboard.press("Enter")
+              page.keyboard.press("ArrowDown")
+              page.wait_for_timeout(300)
+              page.keyboard.press("Enter")
               page.wait_for_timeout(600)
 
           def click_date_item(page, day):
@@ -81,10 +75,9 @@ jobs:
                   el = arrows.nth(i)
                   try:
                       txt = (el.inner_text(timeout=250) or "").strip()
-                      aria = (el.get_attribute("aria-label", timeout=250) or "").strip()
                   except Exception:
                       continue
-                  if txt in {">", "›", "»", "→"} or re.search(r"next|forward|keyingi|oldinga", aria, re.I):
+                  if txt in {">", "›", "»", "→"}:
                       box = el.bounding_box()
                       if box and box["width"] >= 12 and box["height"] >= 12:
                           try:
