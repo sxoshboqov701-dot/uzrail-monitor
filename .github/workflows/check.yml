@@ -35,10 +35,10 @@ jobs:
               box.click()
               page.keyboard.press("Control+A")
               page.keyboard.press("Backspace")
-              box.type(name, delay=130)
-              page.wait_for_timeout(1500)
+              box.type(name, delay=100)
+              page.wait_for_timeout(1400)
               page.keyboard.press("ArrowDown")
-              page.wait_for_timeout(300)
+              page.wait_for_timeout(250)
               page.keyboard.press("Enter")
               page.wait_for_timeout(600)
 
@@ -48,21 +48,20 @@ jobs:
               for i in range(n):
                   el = candidates.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=350) or "").strip()
+                      txt = (el.inner_text(timeout=250) or "").strip()
                   except Exception:
                       continue
                   clean_txt = re.sub(r"\s+", " ", txt)
                   if (
-                      0 < len(clean_txt) <= 18
+                      0 < len(clean_txt) <= 22
                       and "izlash" not in clean_txt.lower()
-                      and re.search(rf"(^|\s){day}($|\s)", clean_txt)
-                      and re.search(r"dek", clean_txt, re.IGNORECASE)
+                      and re.fullmatch(rf"{day}(?:\s+[A-Za-z'’`]+)?", clean_txt, re.IGNORECASE)
                   ):
                       box = el.bounding_box()
-                      if box and box["width"] > 15 and box["height"] > 15:
+                      if box and box["width"] >= 18 and box["height"] >= 18:
                           try:
-                              el.scroll_into_view_if_needed(timeout=2000)
-                              el.click(timeout=3000)
+                              el.scroll_into_view_if_needed(timeout=1500)
+                              el.click(timeout=2000)
                               return clean_txt
                           except Exception:
                               pass
@@ -74,31 +73,51 @@ jobs:
               for i in range(n - 1, -1, -1):
                   el = arrows.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=250) or "").strip()
+                      txt = (el.inner_text(timeout=200) or "").strip()
                   except Exception:
                       continue
                   if txt in {">", "›", "»", "→"}:
                       box = el.bounding_box()
                       if box and box["width"] >= 12 and box["height"] >= 12:
                           try:
-                              el.click(timeout=2000)
+                              el.click(timeout=1500)
                               return True
                           except Exception:
                               pass
               return False
 
+          def parse_seats(body_text):
+              found = []
+              lines = [re.sub(r"\s+", " ", ln).strip() for ln in body_text.splitlines() if ln.strip()]
+              wagon_re = re.compile(
+                  r"^(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\b(?:\s+(\d+))?",
+                  re.IGNORECASE,
+              )
+              for idx, ln in enumerate(lines):
+                  m = wagon_re.match(ln)
+                  if m:
+                      w_name = m.group(1)
+                      cnt = m.group(2)
+                      if not cnt and idx + 1 < len(lines):
+                          m_next = re.match(r"^(\d+)$", lines[idx + 1])
+                          if m_next:
+                              cnt = m_next.group(1)
+                      if cnt and int(cnt) > 0:
+                          found.append((w_name, int(cnt)))
+              return found
+
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
               page = browser.new_page(viewport={"width": 1366, "height": 900})
               page.goto("https://eticket.uzrailpass.uz/uz/pages/trains-page", timeout=60000)
-              page.wait_for_timeout(4000)
+              page.wait_for_timeout(4500)
 
               for label in ["Qabul qilaman", "Accept"]:
                   btn = page.locator(f"button:has-text('{label}'):visible").first
                   if btn.count() > 0:
                       try:
-                          btn.click(timeout=1500)
-                          page.wait_for_timeout(300)
+                          btn.click(timeout=1200)
+                          page.wait_for_timeout(250)
                           break
                       except Exception:
                           pass
@@ -109,7 +128,7 @@ jobs:
                   search_btn = page.locator("button:has-text('Izlash'):visible").first
                   if search_btn.count() > 0:
                       search_btn.click()
-                  page.wait_for_timeout(6000)
+                  page.wait_for_timeout(6500)
 
               status_list = []
               details = []
@@ -119,37 +138,23 @@ jobs:
                   d_str = target_date.isoformat()
 
                   if target_date < today:
-                      print(f"--- {d_str}: o'tgan sana (bugun {today.isoformat()}), o'tkazib yuborildi ---")
+                      print(f"--- {d_str}: o'tgan sana, o'tkazib yuborildi ---")
                       continue
 
                   clicked_txt = click_date_item(page, day)
                   if not clicked_txt:
-                      for _ in range(4):
+                      for _ in range(5):
                           if click_next_arrow(page):
-                              page.wait_for_timeout(1000)
+                              page.wait_for_timeout(900)
                               clicked_txt = click_date_item(page, day)
                               if clicked_txt:
                                   break
 
-                  page.wait_for_timeout(3500)
+                  page.wait_for_timeout(3000)
                   body_text = page.inner_text("body")
-                  compact_text = re.sub(r"\s+", " ", body_text)
-
-                  snippet_match = re.search(
-                      r"(302[ЗЗ]|082[ФФ]|080[ФФ]|129[ФФ]|Joylar qolmagan|Plaskartli|Kupe|Ko'rsatilgan sanada).{0,180}",
-                      compact_text,
-                      re.IGNORECASE,
-                  )
-                  snippet = snippet_match.group(0) if snippet_match else compact_text[-180:]
-                  print(f"--- {d_str} | clicked={clicked_txt!r} | snippet={snippet!r} ---")
-
-                  matches = re.findall(
-                      r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s+(\d+)\b",
-                      body_text,
-                      re.IGNORECASE,
-                  )
-                  total_seats = sum(int(cnt) for _, cnt in matches)
-                  print(f"{d_str}: {total_seats} ta joy")
+                  matches = parse_seats(body_text)
+                  total_seats = sum(cnt for _, cnt in matches)
+                  print(f"{d_str}: {total_seats} ta joy | {matches}")
                   status_list.append(f"{d_str}:{total_seats}")
                   if total_seats > 0:
                       w_summary = ", ".join(f"{w}: {c}" for w, c in matches)
