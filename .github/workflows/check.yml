@@ -20,6 +20,7 @@ jobs:
         run: |
           python3 - << 'EOF'
           import os, re, urllib.request, urllib.parse
+          from datetime import datetime, timedelta, timezone
           from playwright.sync_api import sync_playwright
 
           WEBHOOK = os.environ.get("WEBHOOK", "").strip()
@@ -101,6 +102,7 @@ jobs:
               elements = page.locator(selector)
               metadata = elements.evaluate_all("""els => els.map(el => ({
                   tag: el.tagName.toLowerCase(),
+                  role: el.getAttribute('role') || '',
                   text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(),
                   aria: el.getAttribute('aria-label') || '',
                   title: el.getAttribute('title') || '',
@@ -110,7 +112,7 @@ jobs:
               }))""")
               day_re = re.compile(rf"(?<!\d){day}(?!\d)")
               candidates = []
-              priority = {"button": 0, "a": 1, "li": 2, "div": 3, "span": 4}
+              priority = {"td": 0, "button": 1, "a": 2, "li": 3, "div": 4, "span": 5}
               for index, item in enumerate(metadata):
                   text = " ".join((item["text"], item["aria"], item["title"])).strip()
                   if len(text) > 40 or not day_re.search(text):
@@ -119,7 +121,8 @@ jobs:
                   numeric_tokens = re.findall(r"(?<!\d)\d{1,4}(?!\d)", text)
                   day_only = len(numeric_tokens) == 1 and int(numeric_tokens[0]) == day
                   if has_month or day_only:
-                      candidates.append((0 if has_month else 1, len(text), priority.get(item["tag"], 5), index, item))
+                      exact_grid_cell = item["role"] == "gridcell" or item["tag"] == "td"
+                      candidates.append((0 if has_month or exact_grid_cell else 1, len(text), 0 if exact_grid_cell else priority.get(item["tag"], 5), index, item))
               if not candidates:
                   return None
               _, _, _, index, item = min(candidates)
@@ -232,6 +235,14 @@ jobs:
               status_list = []
               details = []
               for day in range(14, 32):
+                  date_str = f"2026-12-{day:02d}"
+                  uzbekistan_today = (datetime.now(timezone.utc) + timedelta(hours=5)).date()
+                  requested_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+                  if requested_date < uzbekistan_today:
+                      print(f"{date_str}: o'tgan sana - tekshirish mumkin emas")
+                      status_list.append(f"{date_str}:PAST_DATE")
+                      continue
+
                   clicked = None
                   for attempt in range(19):
                       if attempt == 0 and day > 14:
