@@ -54,19 +54,45 @@ jobs:
               for i in range(n):
                   el = candidates.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=400) or "").strip()
+                      txt = (el.inner_text(timeout=350) or "").strip()
                   except Exception:
                       continue
-                  if len(txt) <= 25 and re.search(rf"\b{day}\b", txt) and re.search(r"dek", txt, re.IGNORECASE):
+                  clean_txt = re.sub(r"\s+", " ", txt)
+                  if (
+                      0 < len(clean_txt) <= 18
+                      and "izlash" not in clean_txt.lower()
+                      and re.search(rf"(^|\s){day}($|\s)", clean_txt)
+                      and re.search(r"dek", clean_txt, re.IGNORECASE)
+                  ):
                       box = el.bounding_box()
                       if box and box["width"] > 15 and box["height"] > 15:
                           try:
                               el.scroll_into_view_if_needed(timeout=2000)
                               el.click(timeout=3000)
-                              return txt
+                              return clean_txt
                           except Exception:
                               pass
               return None
+
+          def click_next_arrow(page):
+              arrows = page.locator("button:visible, a:visible, span:visible, i:visible")
+              n = arrows.count()
+              for i in range(n - 1, -1, -1):
+                  el = arrows.nth(i)
+                  try:
+                      txt = (el.inner_text(timeout=250) or "").strip()
+                      aria = (el.get_attribute("aria-label", timeout=250) or "").strip()
+                  except Exception:
+                      continue
+                  if txt in {">", "›", "»", "→"} or re.search(r"next|forward|keyingi|oldinga", aria, re.I):
+                      box = el.bounding_box()
+                      if box and box["width"] >= 12 and box["height"] >= 12:
+                          try:
+                              el.click(timeout=2000)
+                              return True
+                          except Exception:
+                              pass
+              return False
 
           with sync_playwright() as p:
               browser = p.chromium.launch(headless=True)
@@ -99,28 +125,30 @@ jobs:
                   target_date = datetime(2026, 12, day).date()
                   d_str = target_date.isoformat()
 
-                  # O'tgan kunlarni tekshirmasdan va xatosiz o'tkazib yuborish
                   if target_date < today:
                       print(f"--- {d_str}: o'tgan sana (bugun {today.isoformat()}), o'tkazib yuborildi ---")
                       continue
 
                   clicked_txt = click_date_item(page, day)
                   if not clicked_txt:
-                      arrows = page.locator("button:visible, span:visible, i:visible").filter(
-                          has_text=re.compile(r"^(>|›|»)$")
-                      )
-                      if arrows.count() > 0:
-                          try:
-                              arrows.last.click(timeout=2500)
-                              page.wait_for_timeout(1200)
+                      for _ in range(4):
+                          if click_next_arrow(page):
+                              page.wait_for_timeout(1000)
                               clicked_txt = click_date_item(page, day)
-                          except Exception:
-                              pass
+                              if clicked_txt:
+                                  break
 
                   page.wait_for_timeout(3500)
                   body_text = page.inner_text("body")
                   compact_text = re.sub(r"\s+", " ", body_text)
-                  print(f"--- {d_str} | clicked={clicked_txt!r} | head={compact_text[:180]!r} ---")
+
+                  snippet_match = re.search(
+                      r"(302[ЗЗ]|082[ФФ]|080[ФФ]|129[ФФ]|Joylar qolmagan|Plaskartli|Kupe|Ko'rsatilgan sanada).{0,180}",
+                      compact_text,
+                      re.IGNORECASE,
+                  )
+                  snippet = snippet_match.group(0) if snippet_match else compact_text[-180:]
+                  print(f"--- {d_str} | clicked={clicked_txt!r} | snippet={snippet!r} ---")
 
                   matches = re.findall(
                       r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s+(\d+)\b",
