@@ -93,7 +93,11 @@ jobs:
               return False
 
           def click_date_item(page, day):
-              selector = "button:visible, [role='button']:visible, a:visible, li:visible, div:visible, span:visible"
+              selector = (
+                  "button:visible, [role='button']:visible, [role='gridcell']:visible, "
+                  "[role='option']:visible, a:visible, td:visible, li:visible, "
+                  "div:visible, span:visible"
+              )
               elements = page.locator(selector)
               metadata = elements.evaluate_all("""els => els.map(el => ({
                   tag: el.tagName.toLowerCase(),
@@ -132,6 +136,32 @@ jobs:
                   "aria_selected_after": target.get_attribute("aria-selected"),
                   "class_after": target.get_attribute("class"),
               }
+
+          def open_date_picker(page):
+              candidates = [
+                  "text=/Jo['’`]?nash sanasini belgilang/i",
+                  "text=/15\\s+(?:dek|dekabr|december)/i",
+                  "button:has-text('Dekabr'):visible",
+                  "[aria-label*='sana']:visible",
+                  "[aria-label*='date']:visible",
+                  "input:visible",
+              ]
+              for selector in candidates:
+                  locator = page.locator(selector).filter(has_text=re.compile(r".+", re.I)).first
+                  try:
+                      if locator.count() > 0 and locator.is_visible():
+                          locator.click(timeout=3000)
+                          page.wait_for_timeout(900)
+                          dialog = page.locator(
+                              "[role='dialog']:visible, [role='grid']:visible, "
+                              ".mat-datepicker-content:visible, .calendar:visible"
+                          )
+                          if dialog.count() > 0 or page.locator("[role='gridcell']:visible").count() > 0:
+                              print("Sana tanlash oynasi ochildi:", selector)
+                              return True
+                  except Exception:
+                      pass
+              return False
 
           def date_diagnostics(page, day, date_text, clicked):
               lines = [line.strip() for line in date_text.splitlines() if line.strip()]
@@ -195,11 +225,17 @@ jobs:
               search_button.click()
               page.wait_for_timeout(6000)
 
+              print("Dastlabki sana boshqaruvlari ochilyapti")
+              open_date_picker(page)
+              page.wait_for_timeout(1200)
+
               status_list = []
               details = []
               for day in range(14, 32):
                   clicked = None
                   for attempt in range(19):
+                      if attempt == 0 and day > 14:
+                          open_date_picker(page)
                       clicked = click_date_item(page, day)
                       if clicked:
                           break
