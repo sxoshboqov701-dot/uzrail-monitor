@@ -53,9 +53,10 @@ jobs:
                       continue
                   clean_txt = re.sub(r"\s+", " ", txt)
                   if (
-                      0 < len(clean_txt) <= 22
+                      0 < len(clean_txt) <= 24
                       and "izlash" not in clean_txt.lower()
-                      and re.fullmatch(rf"{day}(?:\s+[A-Za-z'’`]+)?", clean_txt, re.IGNORECASE)
+                      and re.search(rf"(^|\s){day}($|\s)", clean_txt)
+                      and re.search(r"dek", clean_txt, re.IGNORECASE)
                   ):
                       box = el.bounding_box()
                       if box and box["width"] >= 18 and box["height"] >= 18:
@@ -73,7 +74,7 @@ jobs:
               for i in range(n - 1, -1, -1):
                   el = arrows.nth(i)
                   try:
-                      txt = (el.inner_text(timeout=200) or "").strip()
+                      txt = (el.inner_text(timeout=250) or "").strip()
                   except Exception:
                       continue
                   if txt in {">", "›", "»", "→"}:
@@ -88,22 +89,15 @@ jobs:
 
           def parse_seats(body_text):
               found = []
-              lines = [re.sub(r"\s+", " ", ln).strip() for ln in body_text.splitlines() if ln.strip()]
               wagon_re = re.compile(
-                  r"^(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\b(?:\s+(\d+))?",
+                  r"\b(Plaskartli|Platskart|Kupe|Lyuks|SV|O['’]rindiqli|Umumiy)\s*[:\-]?\s*(\d{1,4})\b",
                   re.IGNORECASE,
               )
-              for idx, ln in enumerate(lines):
-                  m = wagon_re.match(ln)
-                  if m:
-                      w_name = m.group(1)
-                      cnt = m.group(2)
-                      if not cnt and idx + 1 < len(lines):
-                          m_next = re.match(r"^(\d+)$", lines[idx + 1])
-                          if m_next:
-                              cnt = m_next.group(1)
-                      if cnt and int(cnt) > 0:
-                          found.append((w_name, int(cnt)))
+              for m in wagon_re.finditer(body_text):
+                  w_name = m.group(1)
+                  cnt = int(m.group(2))
+                  if cnt > 0:
+                      found.append((w_name, cnt))
               return found
 
           with sync_playwright() as p:
