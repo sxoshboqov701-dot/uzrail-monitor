@@ -1,4 +1,4 @@
-name: UzRail Telegram Monitor
+name: UzRail Telegram + Calendar Monitor
 
 on:
   schedule:
@@ -18,27 +18,29 @@ jobs:
             uzrail-tg-state-
 
       - name: Install dependencies
-        run: pip install requests
+        run: pip install curl_cffi requests
 
-      - name: Check tickets and send Telegram alerts
+      - name: Check tickets and notify Telegram + Calendar
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          CALENDAR_WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
           mkdir -p .cache
           python3 - << 'EOF'
           import json
           import os
+          import random
           import time
           import urllib.parse
+          import urllib.request
           from datetime import date, datetime, timedelta, timezone
-          import requests
+          import requests as std_requests
+          from curl_cffi import requests as cf_requests
 
           BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
           CHAT_IDS = [c.strip() for c in os.environ.get("TG_CHAT_ID", "").split(",") if c.strip()]
-
-          if not BOT_TOKEN or not CHAT_IDS:
-              raise SystemExit("TG_BOT_TOKEN yoki TG_CHAT_ID Secrets ichida topilmadi.")
+          CALENDAR_WEBHOOK = os.environ.get("CALENDAR_WEBHOOK", "").strip().lstrip("[")
 
           TZ_TASHKENT = timezone(timedelta(hours=5))
           TODAY = datetime.now(TZ_TASHKENT).date()
@@ -64,11 +66,34 @@ jobs:
               },
           ]
 
+          API_HEADERS = {
+              "Accept": "application/json, text/plain, */*",
+              "Content-Type": "application/json",
+              "Accept-Language": "uz,ru;q=0.9,en;q=0.8",
+              "Device-Type": "BROWSER",
+              "Origin": BASE_URL,
+              "Referer": f"{BASE_URL}/uz/pages/trains-page",
+              "Sec-Fetch-Dest": "empty",
+              "Sec-Fetch-Mode": "cors",
+              "Sec-Fetch-Site": "same-origin",
+          }
+
+          PAGE_HEADERS = {
+              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              "Accept-Language": "uz,ru;q=0.9,en;q=0.8",
+              "Sec-Fetch-Dest": "document",
+              "Sec-Fetch-Mode": "navigate",
+              "Sec-Fetch-Site": "none",
+              "Upgrade-Insecure-Requests": "1",
+          }
+
           def load_state():
               if os.path.exists(STATE_FILE):
                   try:
                       with open(STATE_FILE, "r", encoding="utf-8") as f:
-                          return json.load(f), False
+                          data = json.load(f)
+                          if data:
+                              return data, False
                   except Exception:
                       pass
               return {}, True
@@ -77,41 +102,51 @@ jobs:
               with open(STATE_FILE, "w", encoding="utf-8") as f:
                   json.dump(state, f, ensure_ascii=False, indent=2)
 
+          def get_cookie_value(jar, name):
+              if jar is None:
+                  return None
+              try:
+                  val = jar.get(name)
+                  if val:
+                      return val
+              except Exception:
+                  pass
+              try:
+                  inner = getattr(jar, "jar", jar)
+                  for c in inner:
+                      if getattr(c, "name", None) == name and getattr(c, "value", None):
+                          return c.value
+              except Exception:
+                  pass
+              return None
+
           def sync_xsrf_header(session, resp=None):
-              token = resp.cookies.get("XSRF-TOKEN") if resp is not None else None
+              token = get_cookie_value(resp.cookies if resp is not None else None, "XSRF-TOKEN")
               if not token:
-                  for c in session.cookies:
-                      if c.name == "XSRF-TOKEN" and c.value:
-                          token = c.value
+                  token = get_cookie_value(session.cookies, "XSRF-TOKEN")
               if token:
-                  session.headers["X-XSRF-TOKEN"] = token
+                  session.headers["X-XSRF-TOKEN"] = urllib.parse.unquote(token)
               return token
 
           def refresh_csrf(session):
-              for ep in ("/api/v1/csrf-token", "/uz/pages/trains-page"):
+              for ep, hdrs in (
+                  ("/uz/pages/trains-page", PAGE_HEADERS),
+                  ("/api/v1/csrf-token", API_HEADERS),
+              ):
                   try:
-                      r = session.get(f"{BASE_URL}{ep}", timeout=15)
+                      r = session.get(f"{BASE_URL}{ep}", headers=hdrs, timeout=20)
                       tok = sync_xsrf_header(session, r)
+                      print(f"Warmup {ep}: HTTP {r.status_code} | XSRF={'OK' if tok else 'YOQ'}")
+                      if r.status_code == 403:
+                          print(f"Warmup 403 body: {r.text[:250]!r}")
                       if tok:
                           return tok
-                  except Exception:
-                      pass
+                  except Exception as exc:
+                      print(f"Warmup {ep} xato: {exc}")
               return None
 
           def build_session():
-              s = requests.Session()
-              s.headers.update({
-                  "User-Agent": (
-                      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                  ),
-                  "Accept": "application/json",
-                  "Content-Type": "application/json",
-                  "Accept-Language": "uz",
-                  "Device-Type": "BROWSER",
-                  "Origin": BASE_URL,
-                  "Referer": f"{BASE_URL}/uz/pages/trains-page",
-              })
+              s = cf_requests.Session(impersonate="chrome")
               domain = urllib.parse.urlparse(BASE_URL).hostname
               s.cookies.set("_gv_lang", "uz", domain=domain)
               refresh_csrf(s)
@@ -128,16 +163,23 @@ jobs:
                       }
                   }
               }
-              resp = session.post(url, json=payload, timeout=20)
+              hdrs = dict(API_HEADERS)
+              if "X-XSRF-TOKEN" in session.headers:
+                  hdrs["X-XSRF-TOKEN"] = session.headers["X-XSRF-TOKEN"]
+
+              resp = session.post(url, json=payload, headers=hdrs, timeout=25)
               sync_xsrf_header(session, resp)
 
               if resp.status_code == 403:
+                  time.sleep(random.uniform(2.0, 3.5))
                   refresh_csrf(session)
-                  resp = session.post(url, json=payload, timeout=20)
+                  if "X-XSRF-TOKEN" in session.headers:
+                      hdrs["X-XSRF-TOKEN"] = session.headers["X-XSRF-TOKEN"]
+                  resp = session.post(url, json=payload, headers=hdrs, timeout=25)
                   sync_xsrf_header(session, resp)
               elif resp.status_code == 429:
-                  time.sleep(5)
-                  resp = session.post(url, json=payload, timeout=20)
+                  time.sleep(6)
+                  resp = session.post(url, json=payload, headers=hdrs, timeout=25)
                   sync_xsrf_header(session, resp)
 
               return resp
@@ -173,6 +215,9 @@ jobs:
               return list(agg.items()), train_notes
 
           def send_telegram(text):
+              if not BOT_TOKEN or not CHAT_IDS:
+                  print("Telegram sozlanmagan (TG_BOT_TOKEN/TG_CHAT_ID bo'sh).")
+                  return
               url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
               chunks = []
               buf = ""
@@ -187,7 +232,7 @@ jobs:
 
               for chat_id in CHAT_IDS:
                   for chunk in chunks:
-                      r = requests.post(
+                      r = std_requests.post(
                           url,
                           json={
                               "chat_id": chat_id,
@@ -201,16 +246,43 @@ jobs:
                       if r.status_code != 200:
                           print("TG_ERR:", r.text[:300])
 
+          def send_calendar(status_list, details):
+              if not CALENDAR_WEBHOOK or not status_list:
+                  return
+              try:
+                  data_q = urllib.parse.quote("|".join(status_list))
+                  desc_raw = (
+                      "Chiptalar holati:\n"
+                      + ("\n".join(details) if details else "Bo'sh joy topilmadi")
+                      + f"\n{BASE_URL}/uz/pages/trains-page"
+                  )
+                  desc_q = urllib.parse.quote(desc_raw)
+                  sep = "&" if "?" in CALENDAR_WEBHOOK else "?"
+                  url = f"{CALENDAR_WEBHOOK}{sep}data={data_q}&desc={desc_q}"
+                  res_txt = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
+                  print("Calendar Webhook javobi:", res_txt[:300])
+              except Exception as exc:
+                  print("Calendar Webhook xatosi:", exc)
+
           prev_state, is_first_run = load_state()
           new_state = {}
           session = build_session()
           alert_blocks = []
 
+          cal_status_list = []
+          cal_details = []
+
+          ok_count = 0
+          consec_403 = 0
+          aborted = False
+
           for route in ROUTES:
+              if aborted:
+                  break
               r_id = route["id"]
               r_name = route["name"]
               prev_route = prev_state.get(r_id, {})
-              curr_route = {}
+              curr_route = dict(prev_route)
               route_events = []
 
               cur = max(route["start"], TODAY)
@@ -219,13 +291,19 @@ jobs:
                   try:
                       resp = fetch_trains(session, route["dep"], route["arv"], d_iso)
                       if resp.status_code != 200:
-                          print(f"[{r_id}] {d_iso}: HTTP {resp.status_code}")
-                          if d_iso in prev_route:
-                              curr_route[d_iso] = prev_route[d_iso]
+                          print(f"[{r_id}] {d_iso}: HTTP {resp.status_code} | BODY: {resp.text[:250]!r}")
+                          if resp.status_code == 403:
+                              consec_403 += 1
+                              if consec_403 >= 3:
+                                  print("Ketma-ket 3 marta HTTP 403 chiqdi — IP/WAF bloki sabab to'xtatildi.")
+                                  aborted = True
+                                  break
                           cur += timedelta(days=1)
-                          time.sleep(0.5)
+                          time.sleep(random.uniform(1.2, 2.2))
                           continue
 
+                      consec_403 = 0
+                      ok_count += 1
                       matches, tr_notes = parse_trains(resp.json())
                       total = sum(cnt for _, cnt in matches)
                       curr_route[d_iso] = total
@@ -234,6 +312,13 @@ jobs:
                       w_info = ", ".join(f"{w}: {c}" for w, c in matches)
                       tr_info = " ".join(tr_notes)
 
+                      # Google Calendar uchun ma'lumot yig'ish
+                      if r_id == "toshkent_qumqorgon":
+                          cal_status_list.append(f"{d_iso}:{total}")
+                      if total > 0:
+                          cal_details.append(f"{r_name} | {d_iso} -> {w_info}")
+
+                      # Telegram uchun o'zgarishlarni solishtirish
                       if is_first_run:
                           if total > 0:
                               route_events.append(
@@ -262,18 +347,23 @@ jobs:
                               )
                   except Exception as exc:
                       print(f"[{r_id}] {d_iso}: XATO {exc}")
-                      if d_iso in prev_route:
-                          curr_route[d_iso] = prev_route[d_iso]
 
                   cur += timedelta(days=1)
-                  time.sleep(0.5)
+                  time.sleep(random.uniform(1.2, 2.2))
 
               new_state[r_id] = curr_route
               if route_events:
                   alert_blocks.append(f"🚆 <b>{r_name}</b>\n" + "\n".join(route_events))
 
+          if ok_count == 0:
+              raise SystemExit("Birorta ham sana tekshirilmadi (HTTP 403/xato). Kesh saqlanmadi va xabar yuborilmadi.")
+
           save_state(new_state)
 
+          # 1) Google Calendar'ga yuborish
+          send_calendar(cal_status_list, cal_details)
+
+          # 2) Telegram'ga yuborish
           if alert_blocks:
               header = (
                   "✅ <b>Samandar UzRail Bot ishga tushdi!</b>\nHozir ochiq joylar:\n\n"
