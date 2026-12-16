@@ -2,7 +2,7 @@ name: UzRail Telegram + Calendar Monitor
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -39,6 +39,7 @@ jobs:
           import json
           import os
           import random
+          import re
           import time
           import urllib.parse
           import urllib.request
@@ -57,15 +58,55 @@ jobs:
           TRAINS_PAGE = f"{BASE_URL}/uz/pages/trains-page"
           STATE_FILE = ".cache/tg_state.json"
 
-          OYLAR = {
-              1: "yanvar", 2: "fevral", 3: "mart", 4: "aprel",
-              5: "may", 6: "iyun", 7: "iyul", 8: "avgust",
-              9: "sentabr", 10: "oktabr", 11: "noyabr", 12: "dekabr",
+          OYLAR_QISQA = {
+              1: "yan", 2: "fev", 3: "mar", 4: "apr",
+              5: "may", 6: "iyn", 7: "iyl", 8: "avg",
+              9: "sen", 10: "okt", 11: "noy", 12: "dek",
           }
           HAFTA_KUNLARI = ["Dush", "Sesh", "Chor", "Pay", "Jum", "Shan", "Yak"]
 
           def format_uz_date(d):
-              return f"{d.day}-{OYLAR[d.month]} ({HAFTA_KUNLARI[d.weekday()]})"
+              return f"{d.day}-{OYLAR_QISQA[d.month]} ({HAFTA_KUNLARI[d.weekday()]})"
+
+          def extract_hhmm(val):
+              if not val:
+                  return ""
+              m = re.search(r"\b(\d{2}:\d{2})\b", str(val))
+              return m.group(1) if m else ""
+
+          def format_uzs(amount):
+              if not amount or amount <= 0:
+                  return ""
+              return f"{int(amount):,}".replace(",", " ") + " so‘m"
+
+          def collect_prices(obj, found):
+              if isinstance(obj, dict):
+                  if "freeSeats" in obj and obj["freeSeats"] is not None:
+                      try:
+                          if int(obj["freeSeats"]) <= 0:
+                              return
+                      except Exception:
+                          pass
+                  for k, v in obj.items():
+                      kl = str(k).lower()
+                      if kl in ("id", "code", "seats", "freeseats", "count", "index", "number", "wagonnumber"):
+                          continue
+                      if isinstance(v, (int, float)) and v >= 10000:
+                          found.append(int(v))
+                      elif isinstance(v, str) and v.replace(" ", "").isdigit():
+                          num = int(v.replace(" ", ""))
+                          if num >= 10000:
+                              found.append(num)
+                      elif isinstance(v, (dict, list)):
+                          collect_prices(v, found)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      collect_prices(item, found)
+
+          def extract_min_price_int(car):
+              prices = []
+              collect_prices(car, prices)
+              return min(prices) if prices else 0
 
           # Jarqo'rg'on kodini topgach, "JARQORGON_KODI" o'rniga 7 xonali raqamni yozing
           ROUTES = [
@@ -116,7 +157,7 @@ jobs:
                   try:
                       with open(STATE_FILE, "r", encoding="utf-8") as f:
                           data = json.load(f)
-                          if data:
+                          if isinstance(data, dict) and data:
                               return data, False
                   except Exception:
                       pass
@@ -140,7 +181,7 @@ jobs:
                   page.wait_for_load_state("networkidle", timeout=15000)
               except Exception:
                   pass
-              page.wait_for_timeout(2500)
+              page.wait_for_timeout(2000)
 
               xsrf = get_xsrf_from_context(context)
               if not xsrf:
@@ -155,7 +196,7 @@ jobs:
                           }
                       });
                   }""")
-                  page.wait_for_timeout(1000)
+                  page.wait_for_timeout(800)
                   xsrf = get_xsrf_from_context(context)
 
               print(f"Browser warmup OK | XSRF={'OK' if xsrf else 'YOQ'}")
@@ -195,7 +236,7 @@ jobs:
               res = page.evaluate(js_fetch, {"payload": payload, "xsrf": xsrf})
 
               if res["status"] == 403:
-                  time.sleep(random.uniform(2.0, 3.5))
+                  time.sleep(random.uniform(2.0, 3.0))
                   xsrf = init_browser_session(page, context, reload_page=True)
                   res = page.evaluate(js_fetch, {"payload": payload, "xsrf": xsrf})
               elif res["status"] == 429:
@@ -212,16 +253,24 @@ jobs:
                   .get("trains", [])
               )
               if not isinstance(trains, list):
-                  return 0, [], []
+                  return 0, [], [], False
 
               total_seats = 0
               train_lines = []
               cal_agg = {}
+              wagon_types_seen = set()
 
               for tr in trains:
                   tr_num = str(tr.get("number") or tr.get("type") or "").strip()
+                  dep_t = extract_hhmm(
+                      tr.get("departureDate") or tr.get("depDate") or tr.get("departureTime") or tr.get("depTime")
+                  )
+                  t_tag = f" (<code>{dep_t}</code>)" if dep_t else ""
+
                   cars = tr.get("cars") or []
                   tr_cars = {}
+                  tr_prices = {}
+
                   for car in cars:
                       w_type = str(car.get("type") or car.get("typeName") or "Vagon").strip()
                       free = car.get("freeSeats")
@@ -232,15 +281,26 @@ jobs:
                           tr_cars[w_type] = tr_cars.get(w_type, 0) + cnt
                           cal_agg[w_type] = cal_agg.get(w_type, 0) + cnt
                           total_seats += cnt
+                          wagon_types_seen.add(w_type.upper())
+                          p_int = extract_min_price_int(car)
+                          if p_int > 0 and (w_type not in tr_prices or p_int < tr_prices[w_type]):
+                              tr_prices[w_type] = p_int
 
                   if tr_cars:
-                      cars_str = ", ".join(
-                          f"{html.escape(w)} ({c})" for w, c in tr_cars.items()
-                      )
+                      parts = []
+                      for w, c in tr_cars.items():
+                          p_txt = format_uzs(tr_prices.get(w, 0))
+                          if len(tr_cars) == 1 and p_txt:
+                              parts.append(f"{html.escape(w)} {c} ta — <b>{p_txt}</b>")
+                          elif p_txt:
+                              parts.append(f"{html.escape(w)} {c} ta (<b>{p_txt}</b>)")
+                          else:
+                              parts.append(f"{html.escape(w)} {c} ta")
                       label = f"<b>#{html.escape(tr_num)}</b>" if tr_num else "<b>Poyezd</b>"
-                      train_lines.append(f"   └ 🚆 {label}: {cars_str}")
+                      train_lines.append(f"   {label}{t_tag}: {', '.join(parts)}")
 
-              return total_seats, train_lines, list(cal_agg.items())
+              only_sv = bool(wagon_types_seen) and wagon_types_seen.issubset({"SV", "ЛЮКС", "LYUKS"})
+              return total_seats, train_lines, list(cal_agg.items()), only_sv
 
           def send_telegram(text):
               if not BOT_TOKEN or not CHAT_IDS:
@@ -296,6 +356,7 @@ jobs:
           prev_state, is_first_run = load_state()
           new_state = {}
           alert_blocks = []
+          daily_summary_blocks = []
           cal_status_list = []
           cal_details = []
 
@@ -339,14 +400,21 @@ jobs:
                           print(f"[{r_id}] Stansiya kodi kiritilmagan ({route['arv']}), o'tkazib yuborildi.")
                           continue
 
-                      prev_route = prev_state.get(r_id, {})
+                      prev_route = prev_state.get(r_id, {}) if isinstance(prev_state.get(r_id), dict) else {}
                       curr_route = dict(prev_route)
                       route_events = []
+                      route_open_days = []
 
                       cur = max(route["start"], TODAY)
                       while cur <= route["end"]:
                           d_iso = cur.isoformat()
                           d_uz = format_uz_date(cur)
+                          quick_link = (
+                              f"{TRAINS_PAGE}?depStationCode={route['dep']}"
+                              f"&arvStationCode={route['arv']}&date={d_iso}"
+                          )
+                          buy_tag = f' · <a href="{quick_link}">Olish ↗</a>'
+
                           try:
                               status, body = browser_post_trains(
                                   page, context, route["dep"], route["arv"], d_iso
@@ -360,55 +428,62 @@ jobs:
                                           aborted = True
                                           break
                                   cur += timedelta(days=1)
-                                  time.sleep(random.uniform(1.0, 1.8))
+                                  time.sleep(random.uniform(0.6, 1.0))
                                   continue
 
                               consec_403 = 0
                               ok_count += 1
-                              total, train_lines, cal_matches = parse_trains(json.loads(body))
+                              total, train_lines, cal_matches, only_sv = parse_trains(json.loads(body))
                               curr_route[d_iso] = total
                               print(f"[{r_id}] {d_iso}: {total} ta joy | {cal_matches}")
 
+                              sv_note = " <i>(faqat SV)</i>" if only_sv else ""
                               w_info = ", ".join(f"{w}: {c}" for w, c in cal_matches)
+
                               if r_id == "toshkent_qumqorgon":
                                   cal_status_list.append(f"{d_iso}:{total}")
                               if total > 0:
                                   cal_details.append(f"{r_name} | {d_iso} -> {w_info}")
+                                  route_open_days.append(f"• <b>{d_uz}</b> · {total} ta ({html.escape(w_info)}){buy_tag}")
 
                               if not prev_route:
                                   if total > 0:
-                                      block = [f"📅 <b>{d_uz}</b> — <b>{total} ta joy bor</b>"] + train_lines
+                                      block = [f"🟢 <b>{d_uz}</b> · <b>{total} ta</b>{sv_note}{buy_tag}"] + train_lines
                                       route_events.append("\n".join(block))
                               else:
                                   old = int(prev_route.get(d_iso, 0))
                                   if old == 0 and total > 0:
-                                      block = [f"📅 <b>{d_uz}</b> — 🟢 <b>{total} ta joy ochildi</b>"] + train_lines
+                                      block = [f"🟢 <b>{d_uz}</b> · <b>+{total} ta ochildi</b>{sv_note}{buy_tag}"] + train_lines
                                       route_events.append("\n".join(block))
                                   elif old > 0 and total == 0:
                                       route_events.append(
-                                          f"📅 <b>{d_uz}</b> — 🔴 <b>Tugadi</b> (oldin {old} ta edi)"
+                                          f"🔴 <b>{d_uz}</b> · <b>Tugadi</b> <i>({old} edi)</i>"
                                       )
                                   elif total < old:
                                       block = [
-                                          f"📅 <b>{d_uz}</b> — 🟡 <b>{total} ta joy qoldi</b> (oldin {old} ta edi)"
+                                          f"🟡 <b>{d_uz}</b> · <b>{total} ta qoldi</b> <i>({old} edi)</i>{sv_note}{buy_tag}"
                                       ] + train_lines
                                       route_events.append("\n".join(block))
                                   elif total > old:
                                       block = [
-                                          f"📅 <b>{d_uz}</b> — 🔵 <b>{total} ta joyga ko‘paydi</b> (oldin {old} ta edi)"
+                                          f"🔵 <b>{d_uz}</b> · <b>{total} ta bo‘ldi</b> <i>({old} edi)</i>{sv_note}{buy_tag}"
                                       ] + train_lines
                                       route_events.append("\n".join(block))
                           except Exception as exc:
                               print(f"[{r_id}] {d_iso}: XATO {exc}")
 
                           cur += timedelta(days=1)
-                          time.sleep(random.uniform(1.0, 1.8))
+                          time.sleep(random.uniform(0.6, 1.0))
 
                       new_state[r_id] = curr_route
+                      r_title = html.escape(r_name)
                       if route_events:
-                          r_title = html.escape(r_name.upper())
                           alert_blocks.append(
-                              f"━━━━━━━━━━━━━━━━━━\n📍 <b>{r_title}</b>\n\n" + "\n\n".join(route_events)
+                              f"📍 <b>{r_title}</b>\n" + "\n".join(route_events)
+                          )
+                      if route_open_days:
+                          daily_summary_blocks.append(
+                              f"📍 <b>{r_title}</b>\n" + "\n".join(route_open_days)
                           )
               finally:
                   browser.close()
@@ -416,26 +491,36 @@ jobs:
           if ok_count == 0:
               raise SystemExit("Birorta ham sana tekshirilmadi (HTTP 403/xato). Kesh saqlanmadi va xabar yuborilmadi.")
 
+          last_daily = prev_state.get("_last_daily_summary", "")
+          today_str = TODAY.isoformat()
+          send_daily_now = (NOW_TASHKENT.hour == 9 and last_daily != today_str)
+          new_state["_last_daily_summary"] = today_str if send_daily_now else last_daily
+
           save_state(new_state)
           send_calendar(cal_status_list, cal_details)
 
-          time_str = f"{NOW_TASHKENT.day}-{OYLAR[NOW_TASHKENT.month]}, {NOW_TASHKENT.strftime('%H:%M')}"
+          time_str = f"{NOW_TASHKENT.day}-{OYLAR_QISQA[NOW_TASHKENT.month]}, {NOW_TASHKENT.strftime('%H:%M')}"
 
           if alert_blocks:
               header = (
-                  f"✅ <b>MAVJUD CHIPTALAR RO‘YXATI</b>\n🕒 <i>{time_str}</i>"
+                  f"✅ <b>MAVJUD CHIPTALAR</b> · <i>{time_str}</i>"
                   if is_first_run
-                  else f"⚡ <b>CHIPTA HOLATI O‘ZGARDI</b>\n🕒 <i>{time_str}</i>"
+                  else f"⚡ <b>CHIPTA O‘ZGARDI</b> · <i>{time_str}</i>"
               )
-              footer = (
-                  f'━━━━━━━━━━━━━━━━━━\n'
-                  f'🎫 <a href="{TRAINS_PAGE}"><b>Saytga o‘tish va chipta olish ↗</b></a>'
-              )
-              send_telegram(header + "\n\n" + "\n\n".join(alert_blocks) + "\n\n" + footer)
+              send_telegram(header + "\n\n" + "\n\n".join(alert_blocks))
           elif is_first_run:
               send_telegram(
-                  f"✅ <b>Samandar UzRail Bot ishga tushdi!</b>\n🕒 <i>{time_str}</i>\n\n"
-                  "Hozircha tanlangan sanalarda bo‘sh joy yo‘q — joy ochilishi bilan xabar beraman."
+                  f"✅ <b>UzRail Bot faol</b> · <i>{time_str}</i>\n"
+                  "Hozircha bo‘sh joy yo‘q — ochilishi bilan xabar beraman."
+              )
+          elif send_daily_now:
+              body_txt = (
+                  "\n\n".join(daily_summary_blocks)
+                  if daily_summary_blocks
+                  else "Hozircha bo‘sh joy yo‘q — kuzatuv faol."
+              )
+              send_telegram(
+                  f"☀️ <b>ERTALABKI HOLAT</b> · <i>{time_str}</i>\n\n{body_txt}"
               )
           else:
               print("O'zgarish yo'q, Telegramga xabar yuborilmadi.")
