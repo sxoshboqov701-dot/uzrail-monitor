@@ -16,9 +16,7 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
-          mkdir -p debug_artifacts
           python3 - << 'EOF'
-          import json
           import os
           import time
           import urllib.parse
@@ -35,16 +33,10 @@ jobs:
 
           DEP_CODE = "2900000"  # Toshkent
           ARV_CODE = "2900864"  # Qumqo'rg'on
-
-          BASE_URLS = [
-              "https://eticket.railway.uz",
-              "https://eticket.uzrailpass.uz",
-          ]
+          BASE_URL = "https://eticket.uzrailpass.uz"
 
           def sync_xsrf_header(session, resp=None):
-              token = None
-              if resp is not None:
-                  token = resp.cookies.get("XSRF-TOKEN")
+              token = resp.cookies.get("XSRF-TOKEN") if resp is not None else None
               if not token:
                   for c in session.cookies:
                       if c.name == "XSRF-TOKEN" and c.value:
@@ -53,10 +45,10 @@ jobs:
                   session.headers["X-XSRF-TOKEN"] = token
               return token
 
-          def refresh_csrf(session, base_url):
+          def refresh_csrf(session):
               for ep in ("/api/v1/csrf-token", "/uz/pages/trains-page"):
                   try:
-                      r = session.get(f"{base_url}{ep}", timeout=15)
+                      r = session.get(f"{BASE_URL}{ep}", timeout=15)
                       tok = sync_xsrf_header(session, r)
                       if tok:
                           return tok
@@ -64,7 +56,7 @@ jobs:
                       pass
               return None
 
-          def build_session(base_url):
+          def build_session():
               s = requests.Session()
               s.headers.update({
                   "User-Agent": (
@@ -75,16 +67,16 @@ jobs:
                   "Content-Type": "application/json",
                   "Accept-Language": "uz",
                   "Device-Type": "BROWSER",
-                  "Origin": base_url,
-                  "Referer": f"{base_url}/uz/pages/trains-page",
+                  "Origin": BASE_URL,
+                  "Referer": f"{BASE_URL}/uz/pages/trains-page",
               })
-              domain = urllib.parse.urlparse(base_url).hostname
+              domain = urllib.parse.urlparse(BASE_URL).hostname
               s.cookies.set("_gv_lang", "uz", domain=domain)
-              refresh_csrf(s, base_url)
+              refresh_csrf(s)
               return s
 
-          def fetch_trains(session, base_url, d_iso):
-              url = f"{base_url}/api/v3/handbook/trains/list"
+          def fetch_trains(session, d_iso):
+              url = f"{BASE_URL}/api/v3/handbook/trains/list"
               payload = {
                   "directions": {
                       "forward": {
@@ -97,9 +89,8 @@ jobs:
               resp = session.post(url, json=payload, timeout=20)
               sync_xsrf_header(session, resp)
 
-              # Token eskirgan bo'lsa (403), yangilab 1 marta qayta urinish
               if resp.status_code == 403:
-                  refresh_csrf(session, base_url)
+                  refresh_csrf(session)
                   resp = session.post(url, json=payload, timeout=20)
                   sync_xsrf_header(session, resp)
               elif resp.status_code == 429:
@@ -149,49 +140,21 @@ jobs:
               print("Tekshirish uchun kelajakdagi sanalar qolmadi.")
               raise SystemExit(0)
 
-          active_base = None
-          session = None
-          first_resp = None
-          for base in BASE_URLS:
-              try:
-                  s = build_session(base)
-                  r = fetch_trains(s, base, target_dates[0].isoformat())
-                  print(f"API_CHECK {base}: HTTP {r.status_code}")
-                  if r.status_code == 200:
-                      active_base = base
-                      session = s
-                      first_resp = r
-                      break
-                  else:
-                      print(f"API_ERR_BODY {base}: {r.text[:300]}")
-              except Exception as exc:
-                  print(f"API_CONN_ERR {base}: {exc}")
-
-          if not active_base:
-              raise SystemExit("Ikkala API domenidan ham 200 javob olinmadi.")
-
+          session = build_session()
           status_list = []
           details = []
-          sample_saved = False
 
           for idx, dt_obj in enumerate(target_dates):
               d_iso = dt_obj.isoformat()
               try:
-                  resp = first_resp if idx == 0 else fetch_trains(session, active_base, d_iso)
+                  resp = fetch_trains(session, d_iso)
                   if resp.status_code != 200:
                       print(f"{d_iso}: HTTP {resp.status_code} | {resp.text[:200]}")
                       status_list.append(f"{d_iso}:0")
                       continue
 
-                  body = resp.json()
-                  matches, tr_notes = parse_trains(body)
+                  matches, tr_notes = parse_trains(resp.json())
                   total_seats = sum(cnt for _, cnt in matches)
-
-                  if not sample_saved or total_seats > 0:
-                      with open("debug_artifacts/api_sample.json", "w", encoding="utf-8") as f:
-                          json.dump({"date": d_iso, "response": body}, f, ensure_ascii=False, indent=2)
-                      if total_seats > 0:
-                          sample_saved = True
 
                   print(f"{d_iso}: {total_seats} ta joy | {matches} | {tr_notes}")
                   status_list.append(f"{d_iso}:{total_seats}")
@@ -202,7 +165,7 @@ jobs:
                   print(f"{d_iso}: XATO {exc}")
                   status_list.append(f"{d_iso}:0")
 
-              if idx > 0:
+              if idx < len(target_dates) - 1:
                   time.sleep(0.5)
 
           if status_list and WEBHOOK:
@@ -210,7 +173,7 @@ jobs:
               desc_raw = (
                   "Toshkent -> Qumqo'rg'on chiptalari:\n"
                   + ("\n".join(details) if details else "Bo'sh joy topilmadi")
-                  + f"\n{active_base}/uz/pages/trains-page"
+                  + f"\n{BASE_URL}/uz/pages/trains-page"
               )
               desc_q = urllib.parse.quote(desc_raw)
               sep = "&" if "?" in WEBHOOK else "?"
@@ -218,11 +181,3 @@ jobs:
               res_txt = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
               print("Webhook javobi:", res_txt[:300])
           EOF
-
-      - name: Upload API sample
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: uzrail-api-debug-${{ github.run_number }}
-          path: debug_artifacts/
-          retention-days: 3
