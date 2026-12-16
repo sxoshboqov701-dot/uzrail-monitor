@@ -55,6 +55,7 @@ jobs:
           TRAINS_PAGE = f"{BASE_URL}/uz/pages/trains-page"
           STATE_FILE = ".cache/tg_state.json"
 
+          # Jarqo'rg'on kodini topgach, "JARQORGON_KODI" o'rniga 7 xonali raqamni yozing
           ROUTES = [
               {
                   "id": "toshkent_qumqorgon",
@@ -69,6 +70,30 @@ jobs:
                   "name": "Samarqand → Qumqo'rg'on",
                   "dep": "2900700",
                   "arv": "2900864",
+                  "start": date(2026, 12, 16),
+                  "end": date(2026, 12, 31),
+              },
+              {
+                  "id": "toshkent_termiz",
+                  "name": "Toshkent → Termiz",
+                  "dep": "2900000",
+                  "arv": "2900255",
+                  "start": date(2026, 12, 16),
+                  "end": date(2026, 12, 31),
+              },
+              {
+                  "id": "samarqand_termiz",
+                  "name": "Samarqand → Termiz",
+                  "dep": "2900700",
+                  "arv": "2900255",
+                  "start": date(2026, 12, 16),
+                  "end": date(2026, 12, 31),
+              },
+              {
+                  "id": "toshkent_jarqorgon",
+                  "name": "Toshkent → Jarqo'rg'on",
+                  "dep": "2900000",
+                  "arv": "JARQORGON_KODI",
                   "start": date(2026, 12, 16),
                   "end": date(2026, 12, 31),
               },
@@ -293,6 +318,11 @@ jobs:
                           break
                       r_id = route["id"]
                       r_name = route["name"]
+
+                      if not str(route["dep"]).isdigit() or not str(route["arv"]).isdigit():
+                          print(f"[{r_id}] Stansiya kodi kiritilmagan ({route['arv']}), o'tkazib yuborildi.")
+                          continue
+
                       prev_route = prev_state.get(r_id, {})
                       curr_route = dict(prev_route)
                       route_events = []
@@ -313,7 +343,7 @@ jobs:
                                           aborted = True
                                           break
                                   cur += timedelta(days=1)
-                                  time.sleep(random.uniform(1.2, 2.2))
+                                  time.sleep(random.uniform(1.0, 1.8))
                                   continue
 
                               consec_403 = 0
@@ -331,7 +361,7 @@ jobs:
                               if total > 0:
                                   cal_details.append(f"{r_name} | {d_iso} -> {w_info}")
 
-                              if is_first_run:
+                              if not prev_route:
                                   if total > 0:
                                       route_events.append(
                                           f"• <b>{d_iso}</b>: {total} ta joy ({w_info}) {tr_info}"
@@ -361,7 +391,7 @@ jobs:
                               print(f"[{r_id}] {d_iso}: XATO {exc}")
 
                           cur += timedelta(days=1)
-                          time.sleep(random.uniform(1.2, 2.2))
+                          time.sleep(random.uniform(1.0, 1.8))
 
                       new_state[r_id] = curr_route
                       if route_events:
@@ -377,7 +407,7 @@ jobs:
 
           if alert_blocks:
               header = (
-                  "✅ <b>Samandar UzRail Bot ishga tushdi!</b>\nHozir ochiq joylar:\n\n"
+                  "✅ <b>Samandar UzRail Bot yangilandi!</b>\nHozir ochiq joylar:\n\n"
                   if is_first_run
                   else "⚡ <b>Chipta holati o'zgardi!</b>\n\n"
               )
