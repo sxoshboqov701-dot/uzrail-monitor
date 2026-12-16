@@ -1,4 +1,4 @@
-name: UzRail Calendar Monitor
+name: UzRail Telegram Monitor
 
 on:
   schedule:
@@ -9,31 +9,73 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Restore previous seat state
+        uses: actions/cache@v4
+        with:
+          path: .cache/tg_state.json
+          key: uzrail-tg-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            uzrail-tg-state-
+
       - name: Install dependencies
         run: pip install requests
 
-      - name: Check tickets via API and notify Calendar
+      - name: Check tickets and send Telegram alerts
         env:
-          WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
+          mkdir -p .cache
           python3 - << 'EOF'
+          import json
           import os
           import time
           import urllib.parse
-          import urllib.request
           from datetime import date, datetime, timedelta, timezone
           import requests
 
-          WEBHOOK = os.environ.get("WEBHOOK", "").strip().lstrip("[")
+          BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
+          CHAT_IDS = [c.strip() for c in os.environ.get("TG_CHAT_ID", "").split(",") if c.strip()]
+
+          if not BOT_TOKEN or not CHAT_IDS:
+              raise SystemExit("TG_BOT_TOKEN yoki TG_CHAT_ID Secrets ichida topilmadi.")
+
           TZ_TASHKENT = timezone(timedelta(hours=5))
           TODAY = datetime.now(TZ_TASHKENT).date()
-
-          START_DATE = date(2026, 12, 14)
-          END_DATE = date(2026, 12, 31)
-
-          DEP_CODE = "2900000"  # Toshkent
-          ARV_CODE = "2900864"  # Qumqo'rg'on
           BASE_URL = "https://eticket.uzrailpass.uz"
+          STATE_FILE = ".cache/tg_state.json"
+
+          ROUTES = [
+              {
+                  "id": "toshkent_qumqorgon",
+                  "name": "Toshkent → Qumqo'rg'on",
+                  "dep": "2900000",
+                  "arv": "2900864",
+                  "start": date(2026, 12, 16),
+                  "end": date(2026, 12, 31),
+              },
+              {
+                  "id": "samarqand_qumqorgon",
+                  "name": "Samarqand → Qumqo'rg'on",
+                  "dep": "2900700",
+                  "arv": "2900864",
+                  "start": date(2026, 12, 16),
+                  "end": date(2026, 12, 31),
+              },
+          ]
+
+          def load_state():
+              if os.path.exists(STATE_FILE):
+                  try:
+                      with open(STATE_FILE, "r", encoding="utf-8") as f:
+                          return json.load(f), False
+                  except Exception:
+                      pass
+              return {}, True
+
+          def save_state(state):
+              with open(STATE_FILE, "w", encoding="utf-8") as f:
+                  json.dump(state, f, ensure_ascii=False, indent=2)
 
           def sync_xsrf_header(session, resp=None):
               token = resp.cookies.get("XSRF-TOKEN") if resp is not None else None
@@ -75,14 +117,14 @@ jobs:
               refresh_csrf(s)
               return s
 
-          def fetch_trains(session, d_iso):
+          def fetch_trains(session, dep_code, arv_code, d_iso):
               url = f"{BASE_URL}/api/v3/handbook/trains/list"
               payload = {
                   "directions": {
                       "forward": {
                           "date": d_iso,
-                          "depStationCode": DEP_CODE,
-                          "arvStationCode": ARV_CODE,
+                          "depStationCode": dep_code,
+                          "arvStationCode": arv_code,
                       }
                   }
               }
@@ -130,54 +172,121 @@ jobs:
 
               return list(agg.items()), train_notes
 
-          target_dates = []
-          cur = max(START_DATE, TODAY)
-          while cur <= END_DATE:
-              target_dates.append(cur)
-              cur += timedelta(days=1)
+          def send_telegram(text):
+              url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+              chunks = []
+              buf = ""
+              for line in text.split("\n"):
+                  if len(buf) + len(line) + 1 > 3800:
+                      chunks.append(buf)
+                      buf = line
+                  else:
+                      buf = f"{buf}\n{line}" if buf else line
+              if buf:
+                  chunks.append(buf)
 
-          if not target_dates:
-              print("Tekshirish uchun kelajakdagi sanalar qolmadi.")
-              raise SystemExit(0)
+              for chat_id in CHAT_IDS:
+                  for chunk in chunks:
+                      r = requests.post(
+                          url,
+                          json={
+                              "chat_id": chat_id,
+                              "text": chunk,
+                              "parse_mode": "HTML",
+                              "disable_web_page_preview": True,
+                          },
+                          timeout=20,
+                      )
+                      print(f"TG -> {chat_id}: HTTP {r.status_code}")
+                      if r.status_code != 200:
+                          print("TG_ERR:", r.text[:300])
 
+          prev_state, is_first_run = load_state()
+          new_state = {}
           session = build_session()
-          status_list = []
-          details = []
+          alert_blocks = []
 
-          for idx, dt_obj in enumerate(target_dates):
-              d_iso = dt_obj.isoformat()
-              try:
-                  resp = fetch_trains(session, d_iso)
-                  if resp.status_code != 200:
-                      print(f"{d_iso}: HTTP {resp.status_code} | {resp.text[:200]}")
-                      status_list.append(f"{d_iso}:0")
-                      continue
+          for route in ROUTES:
+              r_id = route["id"]
+              r_name = route["name"]
+              prev_route = prev_state.get(r_id, {})
+              curr_route = {}
+              route_events = []
 
-                  matches, tr_notes = parse_trains(resp.json())
-                  total_seats = sum(cnt for _, cnt in matches)
+              cur = max(route["start"], TODAY)
+              while cur <= route["end"]:
+                  d_iso = cur.isoformat()
+                  try:
+                      resp = fetch_trains(session, route["dep"], route["arv"], d_iso)
+                      if resp.status_code != 200:
+                          print(f"[{r_id}] {d_iso}: HTTP {resp.status_code}")
+                          if d_iso in prev_route:
+                              curr_route[d_iso] = prev_route[d_iso]
+                          cur += timedelta(days=1)
+                          time.sleep(0.5)
+                          continue
 
-                  print(f"{d_iso}: {total_seats} ta joy | {matches} | {tr_notes}")
-                  status_list.append(f"{d_iso}:{total_seats}")
-                  if total_seats > 0:
-                      w_summary = ", ".join(f"{w}: {c}" for w, c in matches)
-                      details.append(f"{d_iso} -> {w_summary}")
-              except Exception as exc:
-                  print(f"{d_iso}: XATO {exc}")
-                  status_list.append(f"{d_iso}:0")
+                      matches, tr_notes = parse_trains(resp.json())
+                      total = sum(cnt for _, cnt in matches)
+                      curr_route[d_iso] = total
+                      print(f"[{r_id}] {d_iso}: {total} ta joy | {matches} | {tr_notes}")
 
-              if idx < len(target_dates) - 1:
+                      w_info = ", ".join(f"{w}: {c}" for w, c in matches)
+                      tr_info = " ".join(tr_notes)
+
+                      if is_first_run:
+                          if total > 0:
+                              route_events.append(
+                                  f"• <b>{d_iso}</b>: {total} ta joy ({w_info}) {tr_info}"
+                              )
+                      else:
+                          old = int(prev_route.get(d_iso, 0))
+                          if old == 0 and total > 0:
+                              route_events.append(
+                                  f"🟢 <b>JOY OCHILDI | {d_iso}</b>: {total} ta joy\n"
+                                  f"   {w_info} {tr_info}"
+                              )
+                          elif old > 0 and total == 0:
+                              route_events.append(
+                                  f"🔴 <b>TUGADI | {d_iso}</b>: {old} → 0 ta joy"
+                              )
+                          elif total < old:
+                              route_events.append(
+                                  f"🟡 <b>KAMAYDI | {d_iso}</b>: {old} → <b>{total} ta joy qoldi</b>\n"
+                                  f"   {w_info}"
+                              )
+                          elif total > old:
+                              route_events.append(
+                                  f"🔵 <b>KO'PAYDI | {d_iso}</b>: {old} → <b>{total} ta joy</b>\n"
+                                  f"   {w_info}"
+                              )
+                  except Exception as exc:
+                      print(f"[{r_id}] {d_iso}: XATO {exc}")
+                      if d_iso in prev_route:
+                          curr_route[d_iso] = prev_route[d_iso]
+
+                  cur += timedelta(days=1)
                   time.sleep(0.5)
 
-          if status_list and WEBHOOK:
-              data_q = urllib.parse.quote("|".join(status_list))
-              desc_raw = (
-                  "Toshkent -> Qumqo'rg'on chiptalari:\n"
-                  + ("\n".join(details) if details else "Bo'sh joy topilmadi")
-                  + f"\n{BASE_URL}/uz/pages/trains-page"
+              new_state[r_id] = curr_route
+              if route_events:
+                  alert_blocks.append(f"🚆 <b>{r_name}</b>\n" + "\n".join(route_events))
+
+          save_state(new_state)
+
+          if alert_blocks:
+              header = (
+                  "✅ <b>Samandar UzRail Bot ishga tushdi!</b>\nHozir ochiq joylar:\n\n"
+                  if is_first_run
+                  else "⚡ <b>Chipta holati o'zgardi!</b>\n\n"
               )
-              desc_q = urllib.parse.quote(desc_raw)
-              sep = "&" if "?" in WEBHOOK else "?"
-              url = f"{WEBHOOK}{sep}data={data_q}&desc={desc_q}"
-              res_txt = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
-              print("Webhook javobi:", res_txt[:300])
+              footer = f'\n\n🔗 <a href="{BASE_URL}/uz/pages/trains-page">Chipta sotib olish</a>'
+              send_telegram(header + "\n\n".join(alert_blocks) + footer)
+          elif is_first_run:
+              send_telegram(
+                  "✅ <b>Samandar UzRail Bot ishga tushdi!</b>\n"
+                  "Hozircha tanlangan sanalarda bo'sh joy yo'q — joy ochilishi bilan xabar beraman."
+              )
+          else:
+              print("O'zgarish yo'q, Telegramga xabar yuborilmadi.")
           EOF
