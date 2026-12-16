@@ -35,6 +35,7 @@ jobs:
         run: |
           mkdir -p .cache
           python3 - << 'EOF'
+          import html
           import json
           import os
           import random
@@ -50,16 +51,27 @@ jobs:
           CALENDAR_WEBHOOK = os.environ.get("CALENDAR_WEBHOOK", "").strip().lstrip("[")
 
           TZ_TASHKENT = timezone(timedelta(hours=5))
-          TODAY = datetime.now(TZ_TASHKENT).date()
+          NOW_TASHKENT = datetime.now(TZ_TASHKENT)
+          TODAY = NOW_TASHKENT.date()
           BASE_URL = "https://eticket.uzrailpass.uz"
           TRAINS_PAGE = f"{BASE_URL}/uz/pages/trains-page"
           STATE_FILE = ".cache/tg_state.json"
+
+          OYLAR = {
+              1: "yanvar", 2: "fevral", 3: "mart", 4: "aprel",
+              5: "may", 6: "iyun", 7: "iyul", 8: "avgust",
+              9: "sentabr", 10: "oktabr", 11: "noyabr", 12: "dekabr",
+          }
+          HAFTA_KUNLARI = ["Dush", "Sesh", "Chor", "Pay", "Jum", "Shan", "Yak"]
+
+          def format_uz_date(d):
+              return f"{d.day}-{OYLAR[d.month]} ({HAFTA_KUNLARI[d.weekday()]})"
 
           # Jarqo'rg'on kodini topgach, "JARQORGON_KODI" o'rniga 7 xonali raqamni yozing
           ROUTES = [
               {
                   "id": "toshkent_qumqorgon",
-                  "name": "Toshkent → Qumqo'rg'on",
+                  "name": "Toshkent ➔ Qumqo‘rg‘on",
                   "dep": "2900000",
                   "arv": "2900864",
                   "start": date(2026, 12, 16),
@@ -67,7 +79,7 @@ jobs:
               },
               {
                   "id": "samarqand_qumqorgon",
-                  "name": "Samarqand → Qumqo'rg'on",
+                  "name": "Samarqand ➔ Qumqo‘rg‘on",
                   "dep": "2900700",
                   "arv": "2900864",
                   "start": date(2026, 12, 16),
@@ -75,7 +87,7 @@ jobs:
               },
               {
                   "id": "toshkent_termiz",
-                  "name": "Toshkent → Termiz",
+                  "name": "Toshkent ➔ Termiz",
                   "dep": "2900000",
                   "arv": "2900255",
                   "start": date(2026, 12, 16),
@@ -83,7 +95,7 @@ jobs:
               },
               {
                   "id": "samarqand_termiz",
-                  "name": "Samarqand → Termiz",
+                  "name": "Samarqand ➔ Termiz",
                   "dep": "2900700",
                   "arv": "2900255",
                   "start": date(2026, 12, 16),
@@ -91,7 +103,7 @@ jobs:
               },
               {
                   "id": "toshkent_jarqorgon",
-                  "name": "Toshkent → Jarqo'rg'on",
+                  "name": "Toshkent ➔ Jarqo‘rg‘on",
                   "dep": "2900000",
                   "arv": "JARQORGON_KODI",
                   "start": date(2026, 12, 16),
@@ -146,12 +158,7 @@ jobs:
                   page.wait_for_timeout(1000)
                   xsrf = get_xsrf_from_context(context)
 
-              cookie_names = [c.get("name") for c in context.cookies(BASE_URL)]
-              has_recaptcha = page.evaluate("() => Boolean(window.grecaptcha)")
-              print(
-                  f"Browser warmup OK | cookies={cookie_names} | "
-                  f"XSRF={'OK' if xsrf else 'YOQ'} | grecaptcha={has_recaptcha}"
-              )
+              print(f"Browser warmup OK | XSRF={'OK' if xsrf else 'YOQ'}")
               return xsrf
 
           def browser_post_trains(page, context, dep_code, arv_code, d_iso):
@@ -205,14 +212,16 @@ jobs:
                   .get("trains", [])
               )
               if not isinstance(trains, list):
-                  return [], []
+                  return 0, [], []
 
-              agg = {}
-              train_notes = []
+              total_seats = 0
+              train_lines = []
+              cal_agg = {}
+
               for tr in trains:
-                  tr_num = tr.get("number") or tr.get("type") or ""
+                  tr_num = str(tr.get("number") or tr.get("type") or "").strip()
                   cars = tr.get("cars") or []
-                  tr_seats = 0
+                  tr_cars = {}
                   for car in cars:
                       w_type = str(car.get("type") or car.get("typeName") or "Vagon").strip()
                       free = car.get("freeSeats")
@@ -220,12 +229,18 @@ jobs:
                           free = sum(int(t.get("freeSeats") or 0) for t in car["tariffs"])
                       cnt = int(free or 0)
                       if cnt > 0:
-                          agg[w_type] = agg.get(w_type, 0) + cnt
-                          tr_seats += cnt
-                  if tr_seats > 0 and tr_num:
-                      train_notes.append(f"#{tr_num}({tr_seats})")
+                          tr_cars[w_type] = tr_cars.get(w_type, 0) + cnt
+                          cal_agg[w_type] = cal_agg.get(w_type, 0) + cnt
+                          total_seats += cnt
 
-              return list(agg.items()), train_notes
+                  if tr_cars:
+                      cars_str = ", ".join(
+                          f"{html.escape(w)} ({c})" for w, c in tr_cars.items()
+                      )
+                      label = f"<b>#{html.escape(tr_num)}</b>" if tr_num else "<b>Poyezd</b>"
+                      train_lines.append(f"   └ 🚆 {label}: {cars_str}")
+
+              return total_seats, train_lines, list(cal_agg.items())
 
           def send_telegram(text):
               if not BOT_TOKEN or not CHAT_IDS:
@@ -234,12 +249,13 @@ jobs:
               url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
               chunks = []
               buf = ""
-              for line in text.split("\n"):
-                  if len(buf) + len(line) + 1 > 3800:
-                      chunks.append(buf)
-                      buf = line
+              for block in text.split("\n\n"):
+                  if len(buf) + len(block) + 2 > 3800:
+                      if buf:
+                          chunks.append(buf)
+                      buf = block
                   else:
-                      buf = f"{buf}\n{line}" if buf else line
+                      buf = f"{buf}\n\n{block}" if buf else block
               if buf:
                   chunks.append(buf)
 
@@ -330,12 +346,13 @@ jobs:
                       cur = max(route["start"], TODAY)
                       while cur <= route["end"]:
                           d_iso = cur.isoformat()
+                          d_uz = format_uz_date(cur)
                           try:
                               status, body = browser_post_trains(
                                   page, context, route["dep"], route["arv"], d_iso
                               )
                               if status != 200:
-                                  print(f"[{r_id}] {d_iso}: HTTP {status} | BODY: {body[:500]!r}")
+                                  print(f"[{r_id}] {d_iso}: HTTP {status} | BODY: {body[:300]!r}")
                                   if status == 403:
                                       consec_403 += 1
                                       if consec_403 >= 3:
@@ -348,14 +365,11 @@ jobs:
 
                               consec_403 = 0
                               ok_count += 1
-                              matches, tr_notes = parse_trains(json.loads(body))
-                              total = sum(cnt for _, cnt in matches)
+                              total, train_lines, cal_matches = parse_trains(json.loads(body))
                               curr_route[d_iso] = total
-                              print(f"[{r_id}] {d_iso}: {total} ta joy | {matches} | {tr_notes}")
+                              print(f"[{r_id}] {d_iso}: {total} ta joy | {cal_matches}")
 
-                              w_info = ", ".join(f"{w}: {c}" for w, c in matches)
-                              tr_info = " ".join(tr_notes)
-
+                              w_info = ", ".join(f"{w}: {c}" for w, c in cal_matches)
                               if r_id == "toshkent_qumqorgon":
                                   cal_status_list.append(f"{d_iso}:{total}")
                               if total > 0:
@@ -363,30 +377,27 @@ jobs:
 
                               if not prev_route:
                                   if total > 0:
-                                      route_events.append(
-                                          f"• <b>{d_iso}</b>: {total} ta joy ({w_info}) {tr_info}"
-                                      )
+                                      block = [f"📅 <b>{d_uz}</b> — <b>{total} ta joy bor</b>"] + train_lines
+                                      route_events.append("\n".join(block))
                               else:
                                   old = int(prev_route.get(d_iso, 0))
                                   if old == 0 and total > 0:
-                                      route_events.append(
-                                          f"🟢 <b>JOY OCHILDI | {d_iso}</b>: {total} ta joy\n"
-                                          f"   {w_info} {tr_info}"
-                                      )
+                                      block = [f"📅 <b>{d_uz}</b> — 🟢 <b>{total} ta joy ochildi</b>"] + train_lines
+                                      route_events.append("\n".join(block))
                                   elif old > 0 and total == 0:
                                       route_events.append(
-                                          f"🔴 <b>TUGADI | {d_iso}</b>: {old} → 0 ta joy"
+                                          f"📅 <b>{d_uz}</b> — 🔴 <b>Tugadi</b> (oldin {old} ta edi)"
                                       )
                                   elif total < old:
-                                      route_events.append(
-                                          f"🟡 <b>KAMAYDI | {d_iso}</b>: {old} → <b>{total} ta joy qoldi</b>\n"
-                                          f"   {w_info}"
-                                      )
+                                      block = [
+                                          f"📅 <b>{d_uz}</b> — 🟡 <b>{total} ta joy qoldi</b> (oldin {old} ta edi)"
+                                      ] + train_lines
+                                      route_events.append("\n".join(block))
                                   elif total > old:
-                                      route_events.append(
-                                          f"🔵 <b>KO'PAYDI | {d_iso}</b>: {old} → <b>{total} ta joy</b>\n"
-                                          f"   {w_info}"
-                                      )
+                                      block = [
+                                          f"📅 <b>{d_uz}</b> — 🔵 <b>{total} ta joyga ko‘paydi</b> (oldin {old} ta edi)"
+                                      ] + train_lines
+                                      route_events.append("\n".join(block))
                           except Exception as exc:
                               print(f"[{r_id}] {d_iso}: XATO {exc}")
 
@@ -395,7 +406,10 @@ jobs:
 
                       new_state[r_id] = curr_route
                       if route_events:
-                          alert_blocks.append(f"🚆 <b>{r_name}</b>\n" + "\n".join(route_events))
+                          r_title = html.escape(r_name.upper())
+                          alert_blocks.append(
+                              f"━━━━━━━━━━━━━━━━━━\n📍 <b>{r_title}</b>\n\n" + "\n\n".join(route_events)
+                          )
               finally:
                   browser.close()
 
@@ -405,18 +419,23 @@ jobs:
           save_state(new_state)
           send_calendar(cal_status_list, cal_details)
 
+          time_str = f"{NOW_TASHKENT.day}-{OYLAR[NOW_TASHKENT.month]}, {NOW_TASHKENT.strftime('%H:%M')}"
+
           if alert_blocks:
               header = (
-                  "✅ <b>Samandar UzRail Bot yangilandi!</b>\nHozir ochiq joylar:\n\n"
+                  f"✅ <b>MAVJUD CHIPTALAR RO‘YXATI</b>\n🕒 <i>{time_str}</i>"
                   if is_first_run
-                  else "⚡ <b>Chipta holati o'zgardi!</b>\n\n"
+                  else f"⚡ <b>CHIPTA HOLATI O‘ZGARDI</b>\n🕒 <i>{time_str}</i>"
               )
-              footer = f'\n\n🔗 <a href="{TRAINS_PAGE}">Chipta sotib olish</a>'
-              send_telegram(header + "\n\n".join(alert_blocks) + footer)
+              footer = (
+                  f'━━━━━━━━━━━━━━━━━━\n'
+                  f'🎫 <a href="{TRAINS_PAGE}"><b>Saytga o‘tish va chipta olish ↗</b></a>'
+              )
+              send_telegram(header + "\n\n" + "\n\n".join(alert_blocks) + "\n\n" + footer)
           elif is_first_run:
               send_telegram(
-                  "✅ <b>Samandar UzRail Bot ishga tushdi!</b>\n"
-                  "Hozircha tanlangan sanalarda bo'sh joy yo'q — joy ochilishi bilan xabar beraman."
+                  f"✅ <b>Samandar UzRail Bot ishga tushdi!</b>\n🕒 <i>{time_str}</i>\n\n"
+                  "Hozircha tanlangan sanalarda bo‘sh joy yo‘q — joy ochilishi bilan xabar beraman."
               )
           else:
               print("O'zgarish yo'q, Telegramga xabar yuborilmadi.")
