@@ -1,4 +1,4 @@
-name: UzRail Telegram + Calendar Monitor
+name: UzRail Telegram Monitor
 
 on:
   # Cron-job.org har 10 daqiqada workflow_dispatch orqali ishga tushiradi
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - name: Restore previous seat state
         uses: actions/cache@v4
@@ -31,11 +31,10 @@ jobs:
           pip install playwright requests
           python -m playwright install --with-deps chromium
 
-      - name: Check tickets via Playwright and notify Telegram + Calendar
+      - name: Check tickets via Playwright and notify Telegram
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          CALENDAR_WEBHOOK: ${{ secrets.CALENDAR_WEBHOOK }}
         run: |
           mkdir -p .cache
           python3 - << 'EOF'
@@ -46,14 +45,12 @@ jobs:
           import re
           import time
           import urllib.parse
-          import urllib.request
           from datetime import date, datetime, timedelta, timezone
           import requests as std_requests
           from playwright.sync_api import sync_playwright
 
           BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
           CHAT_IDS = [c.strip() for c in os.environ.get("TG_CHAT_ID", "").split(",") if c.strip()]
-          CALENDAR_WEBHOOK = os.environ.get("CALENDAR_WEBHOOK", "").strip().lstrip("[")
 
           TZ_TASHKENT = timezone(timedelta(hours=5))
           NOW_TASHKENT = datetime.now(TZ_TASHKENT)
@@ -180,7 +177,15 @@ jobs:
           def init_browser_session(page, context, reload_page=False):
               if reload_page:
                   context.clear_cookies()
-              page.goto(TRAINS_PAGE, wait_until="domcontentloaded", timeout=45000)
+              for attempt in range(1, 4):
+                  try:
+                      page.goto(TRAINS_PAGE, wait_until="domcontentloaded", timeout=60000)
+                      break
+                  except Exception as e:
+                      print(f"Sahifa ochilmadi ({attempt}-urinish): {e}")
+                      if attempt == 3:
+                          raise
+                      time.sleep(5)
               try:
                   page.wait_for_load_state("networkidle", timeout=15000)
               except Exception:
@@ -261,7 +266,7 @@ jobs:
 
               total_seats = 0
               train_lines = []
-              cal_agg = {}
+              wagon_agg = {}
               wagon_types_seen = set()
 
               for tr in trains:
@@ -283,7 +288,7 @@ jobs:
                       cnt = int(free or 0)
                       if cnt > 0:
                           tr_cars[w_type] = tr_cars.get(w_type, 0) + cnt
-                          cal_agg[w_type] = cal_agg.get(w_type, 0) + cnt
+                          wagon_agg[w_type] = wagon_agg.get(w_type, 0) + cnt
                           total_seats += cnt
                           wagon_types_seen.add(w_type.upper())
                           p_int = extract_min_price_int(car)
@@ -304,7 +309,7 @@ jobs:
                       train_lines.append(f"   {label}{t_tag}: {', '.join(parts)}")
 
               only_sv = bool(wagon_types_seen) and wagon_types_seen.issubset({"SV", "ЛЮКС", "LYUKS"})
-              return total_seats, train_lines, list(cal_agg.items()), only_sv
+              return total_seats, train_lines, list(wagon_agg.items()), only_sv
 
           def send_telegram(text):
               if not BOT_TOKEN or not CHAT_IDS:
@@ -346,30 +351,10 @@ jobs:
                           if attempt < 3:
                               time.sleep(3)
 
-          def send_calendar(status_list, details):
-              if not CALENDAR_WEBHOOK or not status_list:
-                  return
-              try:
-                  data_q = urllib.parse.quote("|".join(status_list))
-                  desc_raw = (
-                      "Chiptalar holati:\n"
-                      + ("\n".join(details) if details else "Bo'sh joy topilmadi")
-                      + f"\n{TRAINS_PAGE}"
-                  )
-                  desc_q = urllib.parse.quote(desc_raw)
-                  sep = "&" if "?" in CALENDAR_WEBHOOK else "?"
-                  url = f"{CALENDAR_WEBHOOK}{sep}data={data_q}&desc={desc_q}"
-                  res_txt = urllib.request.urlopen(url, timeout=25).read().decode("utf-8", errors="replace")
-                  print("Calendar Webhook javobi:", res_txt[:300])
-              except Exception as exc:
-                  print("Calendar Webhook xatosi:", exc)
-
           prev_state, is_first_run = load_state()
           new_state = {}
           alert_blocks = []
           daily_summary_blocks = []
-          cal_status_list = []
-          cal_details = []
 
           ok_count = 0
           consec_403 = 0
@@ -444,17 +429,14 @@ jobs:
 
                               consec_403 = 0
                               ok_count += 1
-                              total, train_lines, cal_matches, only_sv = parse_trains(json.loads(body))
+                              total, train_lines, wagon_matches, only_sv = parse_trains(json.loads(body))
                               curr_route[d_iso] = total
-                              print(f"[{r_id}] {d_iso}: {total} ta joy | {cal_matches}")
+                              print(f"[{r_id}] {d_iso}: {total} ta joy | {wagon_matches}")
 
                               sv_note = " <i>(faqat SV)</i>" if only_sv else ""
-                              w_info = ", ".join(f"{w}: {c}" for w, c in cal_matches)
+                              w_info = ", ".join(f"{w}: {c}" for w, c in wagon_matches)
 
-                              if r_id == "toshkent_qumqorgon":
-                                  cal_status_list.append(f"{d_iso}:{total}")
                               if total > 0:
-                                  cal_details.append(f"{r_name} | {d_iso} -> {w_info}")
                                   route_open_days.append(f"• <b>{d_uz}</b> · {total} ta ({html.escape(w_info)}){buy_tag}")
 
                               if not prev_route:
@@ -508,7 +490,6 @@ jobs:
           new_state["_last_daily_summary"] = today_str if send_daily_now else last_daily
 
           save_state(new_state)
-          send_calendar(cal_status_list, cal_details)
 
           time_str = f"{NOW_TASHKENT.day}-{OYLAR_QISQA[NOW_TASHKENT.month]}, {NOW_TASHKENT.strftime('%H:%M')}"
 
